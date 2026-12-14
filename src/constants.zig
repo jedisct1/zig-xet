@@ -106,6 +106,9 @@ pub const HashSize: usize = 32;
 /// Maximum raw payload size of a xorb in bytes (64 MiB).
 pub const MaxXorbSize: usize = 64 * 1024 * 1024;
 
+/// Like xet-core, readers refuse chunks that claim a larger compressed size.
+pub const MaxCompressedChunkSize: usize = 2 * MaxChunkSize;
+
 /// Xorb chunk header size in bytes
 pub const XorbChunkHeaderSize: usize = 8;
 

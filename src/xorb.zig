@@ -1,5 +1,7 @@
-//! Xorb Format: 8-byte header + compressed data
+//! Xorb chunk data: each chunk is an 8-byte header followed by its payload.
 //! Header: version(1) + compressed_size(3) + compression_type(1) + uncompressed_size(3)
+//!
+//! Clients upload xorbs in this form, without the footer the server adds, and ranged downloads return it too.
 
 const std = @import("std");
 const constants = @import("constants.zig");
@@ -157,9 +159,9 @@ pub const XorbReader = struct {
         const uncompressed_size = header.getUncompressedSize();
         const compression_type = try header.getCompressionType();
 
-        if (uncompressed_size == 0 and compressed_size > 0) return error.InvalidChunkSize;
-
-        if (self.position + compressed_size > self.data.len) return error.TruncatedXorb;
+        if (uncompressed_size > constants.MaxChunkSize) return error.ChunkTooLarge;
+        if (compressed_size > constants.MaxCompressedChunkSize) return error.ChunkTooLarge;
+        if (compressed_size > self.data.len - self.position) return error.TruncatedXorb;
 
         const compressed_data = self.data[self.position .. self.position + compressed_size];
         self.position += compressed_size;
@@ -305,4 +307,57 @@ test "xorb get chunk by index" {
     const chunk1 = try reader.getChunk(1);
     defer allocator.free(chunk1);
     try std.testing.expectEqualSlices(u8, "Chunk 1", chunk1);
+}
+
+fn rawChunk(
+    allocator: std.mem.Allocator,
+    compression_type: constants.CompressionType,
+    compressed_size: usize,
+    uncompressed_size: usize,
+    payload: []const u8,
+) ![]u8 {
+    const header = ChunkHeader.init(constants.XorbVersion, @intFromEnum(compression_type), compressed_size, uncompressed_size);
+    return std.mem.concat(allocator, u8, &.{ std.mem.asBytes(&header), payload });
+}
+
+test "xorb reader rejects bad chunk headers before decompressing" {
+    const allocator = std.testing.allocator;
+    const Case = struct { compressed: usize, uncompressed: usize, payload: []const u8, expected: anyerror };
+    const cases = [_]Case{
+        .{ .compressed = 4, .uncompressed = constants.MaxChunkSize + 1, .payload = "abcd", .expected = error.ChunkTooLarge },
+        .{ .compressed = constants.MaxCompressedChunkSize + 1, .uncompressed = 4, .payload = "", .expected = error.ChunkTooLarge },
+        .{ .compressed = 8, .uncompressed = 8, .payload = "abcd", .expected = error.TruncatedXorb },
+        .{ .compressed = 4, .uncompressed = 5, .payload = "abcd", .expected = error.InvalidUncompressedSize },
+    };
+    for (cases) |case| {
+        const data = try rawChunk(allocator, .None, case.compressed, case.uncompressed, case.payload);
+        defer allocator.free(data);
+        var reader = XorbReader.init(allocator, data);
+        try std.testing.expectError(case.expected, reader.nextChunk());
+    }
+}
+
+test "xorb reader rejects a chunk that decompresses to a different size" {
+    const allocator = std.testing.allocator;
+    const original: [405]u8 = @splat(0);
+    const compressed = try compression.compress(allocator, &original, .ByteGrouping4LZ4);
+    defer allocator.free(compressed.data);
+    try std.testing.expectEqual(constants.CompressionType.ByteGrouping4LZ4, compressed.type);
+
+    const data = try rawChunk(allocator, .ByteGrouping4LZ4, compressed.data.len, 400, compressed.data);
+    defer allocator.free(data);
+    var reader = XorbReader.init(allocator, data);
+    try std.testing.expect(std.meta.isError(reader.nextChunk()));
+}
+
+test "xorb reader accepts an empty chunk" {
+    const allocator = std.testing.allocator;
+    const data = try rawChunk(allocator, .None, 0, 0, "");
+    defer allocator.free(data);
+
+    var reader = XorbReader.init(allocator, data);
+    const chunk = (try reader.nextChunk()).?;
+    defer allocator.free(chunk);
+    try std.testing.expectEqual(0, chunk.len);
+    try std.testing.expectEqual(null, try reader.nextChunk());
 }
