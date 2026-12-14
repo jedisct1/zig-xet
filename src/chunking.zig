@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const constants = @import("constants.zig");
+const test_util = @import("test_util.zig");
 const ultracdc = @import("ultracdc");
 
 pub const ChunkingAlgorithm = enum {
@@ -336,15 +337,9 @@ test "gearhash and ultracdc produce different boundaries" {
     try std.testing.expect(counts_differ or boundaries_differ);
 }
 
-fn testData(allocator: std.mem.Allocator, len: usize) ![]u8 {
-    const data = try allocator.alloc(u8, len);
-    std.crypto.hash.Blake3.hash("zig-xet chunking test", data, .{});
-    return data;
-}
-
 test "chunks cover the whole input with every algorithm" {
     const allocator = std.testing.allocator;
-    const data = try testData(allocator, 1_000_003);
+    const data = try test_util.randomBytes(allocator, "zig-xet chunking test", 1_000_003);
     defer allocator.free(data);
 
     for ([_]ChunkingAlgorithm{ .gearhash, .ultracdc }) |algorithm| {
@@ -362,7 +357,7 @@ test "chunks cover the whole input with every algorithm" {
 
 test "feeding data in pieces gives the same chunks as one buffer" {
     const allocator = std.testing.allocator;
-    const data = try testData(allocator, 1_000_003);
+    const data = try test_util.randomBytes(allocator, "zig-xet chunking test", 1_000_003);
     defer allocator.free(data);
 
     for ([_]ChunkingAlgorithm{ .gearhash, .ultracdc }) |algorithm| {

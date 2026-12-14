@@ -8,6 +8,7 @@ const xorb = @import("xorb.zig");
 const shard = @import("shard.zig");
 const cas_client = @import("cas_client.zig");
 const constants = @import("constants.zig");
+const test_util = @import("test_util.zig");
 
 pub const UploadResult = struct {
     file_hash: hashing.Hash,
@@ -241,19 +242,13 @@ pub fn uploadDataWithOptions(
     };
 }
 
-fn xofData(allocator: Allocator, seed: []const u8, len: usize) ![]u8 {
-    const data = try allocator.alloc(u8, len);
-    std.crypto.hash.Blake3.hash(seed, data, .{});
-    return data;
-}
-
 fn record(comptime T: type, data: []const u8, index: usize) T {
     return std.mem.bytesToValue(T, data[index * constants.mdb_entry_size ..][0..constants.mdb_entry_size]);
 }
 
 test "upload plan matches the reference implementation" {
     const allocator = std.testing.allocator;
-    const data = try xofData(allocator, "zig-xet upload test", 2_500_000);
+    const data = try test_util.randomBytes(allocator, "zig-xet upload test", 2_500_000);
     defer allocator.free(data);
 
     var plan = try planUpload(allocator, data, .gearhash);
@@ -296,9 +291,9 @@ test "upload plan for empty data registers an empty file" {
 
 test "repeated chunks are stored once and the terms rebuild the data" {
     const allocator = std.testing.allocator;
-    const a = try xofData(allocator, "block a", 700 * 1024);
+    const a = try test_util.randomBytes(allocator, "block a", 700 * 1024);
     defer allocator.free(a);
-    const b = try xofData(allocator, "block b", 300 * 1024);
+    const b = try test_util.randomBytes(allocator, "block b", 300 * 1024);
     defer allocator.free(b);
     const data = try std.mem.concat(allocator, u8, &.{ a, b, a, a[0..200_000] });
     defer allocator.free(data);
