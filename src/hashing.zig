@@ -59,24 +59,21 @@ pub fn isZeroKey(key: [32]u8) bool {
     return std.mem.allEqual(u8, &key, 0);
 }
 
+/// Hashes are printed as four little-endian u64 words, so each 8-byte group comes out reversed.
 pub fn hashToHex(hash: Hash) [64]u8 {
-    var result: [64]u8 = undefined;
-    for (0..4) |i| {
-        const val = std.mem.readInt(u64, hash[i * 8 ..][0..8], .little);
-        _ = std.fmt.bufPrint(result[i * 16 ..][0..16], "{x:0>16}", .{val}) catch unreachable;
-    }
-    return result;
+    return std.fmt.bytesToHex(swapWords(hash), .lower);
 }
 
-/// Hashes are formatted as [u64; 4] with each u64 in little-endian format.
 pub fn hexToHash(hex: []const u8) !Hash {
     if (hex.len != 64) return error.InvalidHexLength;
-    var hash: Hash = undefined;
-    for (0..4) |i| {
-        const val = try std.fmt.parseInt(u64, hex[i * 16 ..][0..16], 16);
-        std.mem.writeInt(u64, hash[i * 8 ..][0..8], val, .little);
-    }
-    return hash;
+    var bytes: Hash = undefined;
+    _ = try std.fmt.hexToBytes(&bytes, hex);
+    return swapWords(bytes);
+}
+
+fn swapWords(bytes: [32]u8) [32]u8 {
+    const words: @Vector(4, u64) = @bitCast(bytes);
+    return @bitCast(@byteSwap(words));
 }
 
 pub const MerkleNode = struct {
