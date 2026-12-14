@@ -63,6 +63,10 @@ pub const Chunker = struct {
         return (self.hash & constants.GearHashMask) == 0;
     }
 
+    /// Look for the end of the pending chunk.
+    /// `data` must start right after the last boundary returned.
+    ///
+    /// When no boundary is found, call again with the same start and more data, or call finalize() at the end of the input.
     pub fn findNextChunk(self: *Chunker, data: []const u8) ?ChunkBoundary {
         return switch (self.algorithm) {
             .gearhash => self.findNextChunkGearhash(data),
@@ -71,7 +75,11 @@ pub const Chunker = struct {
     }
 
     fn findNextChunkGearhash(self: *Chunker, data: []const u8) ?ChunkBoundary {
-        for (data) |byte| {
+        // The rolling hash already covers the bytes seen by earlier calls.
+        const already_hashed = self.position - self.chunk_start;
+        if (data.len <= already_hashed) return null;
+
+        for (data[already_hashed..]) |byte| {
             self.position += 1;
 
             const chunk_size = self.position - self.chunk_start;
@@ -104,7 +112,11 @@ pub const Chunker = struct {
         };
 
         const cutpoint = ultracdc.UltraCDC.find(options, data, remaining);
-        if (cutpoint >= remaining) return null;
+        if (cutpoint >= remaining) {
+            // Remember how much was seen, so that finalize() emits it as the last chunk.
+            self.position = self.chunk_start + remaining;
+            return null;
+        }
 
         const boundary: ChunkBoundary = .{
             .start = self.chunk_start,
@@ -322,4 +334,54 @@ test "gearhash and ultracdc produce different boundaries" {
         }
     }
     try std.testing.expect(counts_differ or boundaries_differ);
+}
+
+fn testData(allocator: std.mem.Allocator, len: usize) ![]u8 {
+    const data = try allocator.alloc(u8, len);
+    std.crypto.hash.Blake3.hash("zig-xet chunking test", data, .{});
+    return data;
+}
+
+test "chunks cover the whole input with every algorithm" {
+    const allocator = std.testing.allocator;
+    const data = try testData(allocator, 1_000_003);
+    defer allocator.free(data);
+
+    for ([_]ChunkingAlgorithm{ .gearhash, .ultracdc }) |algorithm| {
+        var chunks = try chunkBufferWithAlgorithm(allocator, data, algorithm);
+        defer chunks.deinit(allocator);
+
+        var expected_start: usize = 0;
+        for (chunks.items) |chunk| {
+            try std.testing.expectEqual(expected_start, chunk.start);
+            expected_start = chunk.end;
+        }
+        try std.testing.expectEqual(data.len, expected_start);
+    }
+}
+
+test "feeding data in pieces gives the same chunks as one buffer" {
+    const allocator = std.testing.allocator;
+    const data = try testData(allocator, 1_000_003);
+    defer allocator.free(data);
+
+    for ([_]ChunkingAlgorithm{ .gearhash, .ultracdc }) |algorithm| {
+        var expected = try chunkBufferWithAlgorithm(allocator, data, algorithm);
+        defer expected.deinit(allocator);
+
+        var streamed: std.ArrayList(ChunkBoundary) = .empty;
+        defer streamed.deinit(allocator);
+
+        var chunker = Chunker.initWithAlgorithm(algorithm);
+        var available: usize = 0;
+        while (available < data.len) {
+            available = @min(available + 100_003, data.len);
+            while (chunker.findNextChunk(data[chunker.chunk_start..available])) |boundary| {
+                try streamed.append(allocator, boundary);
+            }
+        }
+        if (chunker.finalize()) |boundary| try streamed.append(allocator, boundary);
+
+        try std.testing.expectEqualSlices(ChunkBoundary, expected.items, streamed.items);
+    }
 }
