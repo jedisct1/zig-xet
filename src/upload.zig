@@ -186,7 +186,7 @@ fn buildShard(
         try builder.addCasInfo(xorb_hash, entries, @intCast(xorb_builder.total_size), 0);
     }
 
-    return builder.serializeForUpload();
+    return builder.serialize(.upload);
 }
 
 pub fn uploadData(
@@ -233,10 +233,6 @@ pub fn uploadDataWithOptions(
     };
 }
 
-fn record(comptime T: type, data: []const u8, index: usize) T {
-    return std.mem.bytesToValue(T, data[index * constants.mdb_entry_size ..][0..constants.mdb_entry_size]);
-}
-
 test "upload plan matches the reference implementation" {
     const allocator = std.testing.allocator;
     const data = try test_util.randomBytes(allocator, "zig-xet upload test", 2_500_000);
@@ -267,13 +263,13 @@ test "upload plan for empty data registers an empty file" {
     try std.testing.expect(std.mem.allEqual(u8, &plan.file_hash, 0));
     try std.testing.expectEqual(5 * constants.mdb_entry_size, plan.shard.len);
 
-    const file_header = record(shard.FileDataSequenceHeader, plan.shard, 1);
+    const file_header = try test_util.readStruct(shard.FileDataSequenceHeader, plan.shard[1 * constants.mdb_entry_size ..]);
     try std.testing.expectEqual(0, file_header.entry_count);
     try std.testing.expectEqual(
         constants.mdb_file_flag_with_verification | constants.mdb_file_flag_with_metadata_ext,
         file_header.file_flags,
     );
-    const metadata = record(shard.FileMetadataExt, plan.shard, 2);
+    const metadata = try test_util.readStruct(shard.FileMetadataExt, plan.shard[2 * constants.mdb_entry_size ..]);
     try std.testing.expectEqualStrings(
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         &hashing.hashToHex(metadata.sha256_hash),
@@ -295,7 +291,7 @@ test "repeated chunks are stored once and the terms rebuild the data" {
     try std.testing.expectEqual(1, plan.xorbs.len);
     try std.testing.expect(plan.xorbs[0].total_size < data.len);
 
-    const file_header = record(shard.FileDataSequenceHeader, plan.shard, 1);
+    const file_header = try test_util.readStruct(shard.FileDataSequenceHeader, plan.shard[1 * constants.mdb_entry_size ..]);
     const term_count = file_header.entry_count;
     try std.testing.expect(term_count > 1);
 
@@ -303,7 +299,7 @@ test "repeated chunks are stored once and the terms rebuild the data" {
     defer rebuilt.deinit(allocator);
     const stored = plan.xorbs[0].chunks.items;
     for (0..term_count) |i| {
-        const term = record(shard.FileDataSequenceEntry, plan.shard, 2 + i);
+        const term = try test_util.readStruct(shard.FileDataSequenceEntry, plan.shard[(2 + i) * constants.mdb_entry_size ..]);
         try std.testing.expectEqualSlices(u8, &plan.xorb_hashes[0], &term.xorb_hash);
 
         var hashes: std.ArrayList(hashing.Hash) = .empty;
@@ -315,15 +311,15 @@ test "repeated chunks are stored once and the terms rebuild the data" {
         }
         try std.testing.expectEqual(term.unpacked_segment_size, rebuilt.items.len - term_start);
 
-        const check = record(shard.FileVerificationEntry, plan.shard, 2 + term_count + i);
+        const check = try test_util.readStruct(shard.FileVerificationEntry, plan.shard[(2 + term_count + i) * constants.mdb_entry_size ..]);
         try std.testing.expectEqualSlices(u8, &shard.computeVerificationHash(hashes.items), &check.range_hash);
     }
     try std.testing.expectEqualSlices(u8, data, rebuilt.items);
 
     // After the file block: metadata extension, bookend, then the CAS block.
-    const cas_header = record(shard.CasChunkSequenceHeader, plan.shard, 2 + 2 * term_count + 2);
+    const cas_header = try test_util.readStruct(shard.CasChunkSequenceHeader, plan.shard[(2 + 2 * term_count + 2) * constants.mdb_entry_size ..]);
     try std.testing.expectEqual(stored.len, cas_header.entry_count);
     try std.testing.expectEqual(0, cas_header.serialized_xorb_size);
-    const first_chunk = record(shard.CasChunkSequenceEntry, plan.shard, 2 + 2 * term_count + 3);
+    const first_chunk = try test_util.readStruct(shard.CasChunkSequenceEntry, plan.shard[(2 + 2 * term_count + 3) * constants.mdb_entry_size ..]);
     try std.testing.expectEqual(constants.mdb_chunk_flag_global_dedup, first_chunk.flags);
 }

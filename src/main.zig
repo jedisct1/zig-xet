@@ -94,7 +94,7 @@ pub fn main() !void {
 
     try shard_builder.addFile(.{ .file_hash = file_hash, .entries = &entries });
 
-    const shard_data = try shard_builder.serialize();
+    const shard_data = try shard_builder.serialize(.stored);
     defer allocator.free(shard_data);
 
     std.debug.print("   - Shard size: {} bytes\n", .{shard_data.len});
