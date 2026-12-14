@@ -160,10 +160,7 @@ pub const ParallelFetcher = struct {
         defer self.allocator.free(contexts);
 
         for (terms, 0..) |term, i| {
-            const hash_hex = try cas_client.hashToApiHex(term.hash, self.allocator);
-            defer self.allocator.free(hash_hex);
-
-            const fetch_infos = fetch_info_map.get(hash_hex) orelse return error.MissingFetchInfo;
+            const fetch_infos = fetch_info_map.get(&hashing.hashToHex(term.hash)) orelse return error.MissingFetchInfo;
 
             contexts[i] = .{
                 .allocator = self.allocator,

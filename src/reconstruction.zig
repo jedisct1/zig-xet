@@ -13,6 +13,7 @@ const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const xorb = @import("xorb.zig");
 const shard = @import("shard.zig");
+const hashing = @import("hashing.zig");
 
 const ProgressCallback = @import("progress.zig").ProgressCallback;
 
@@ -43,10 +44,7 @@ pub const FileReconstructor = if (has_network) struct {
         term: cas_client.ReconstructionTerm,
         fetch_info_map: std.StringHashMapUnmanaged([]cas_client.FetchInfo),
     ) !XorbData {
-        const hash_hex = try cas_client.hashToApiHex(term.hash, self.allocator);
-        defer self.allocator.free(hash_hex);
-
-        const fetch_infos = fetch_info_map.get(hash_hex) orelse return error.MissingFetchInfo;
+        const fetch_infos = fetch_info_map.get(&hashing.hashToHex(term.hash)) orelse return error.MissingFetchInfo;
 
         for (fetch_infos) |fetch_info| {
             if (fetch_info.range.start <= term.range.start and fetch_info.range.end >= term.range.end) {

@@ -25,19 +25,6 @@ pub fn readBodyDecompressing(
     return reader.allocRemaining(allocator, std.Io.Limit.limited(max_bytes));
 }
 
-/// Authentication token structure
-pub const XetToken = struct {
-    access_token: []const u8,
-    exp: i64,
-    cas_url: []const u8,
-    allocator: Allocator,
-
-    pub fn deinit(self: *XetToken) void {
-        self.allocator.free(self.access_token);
-        self.allocator.free(self.cas_url);
-    }
-};
-
 /// HTTP error classification
 pub const ErrorClass = enum {
     retryable,
@@ -88,18 +75,6 @@ fn statusToError(status: std.http.Status) CasError {
         .gateway_timeout => error.GatewayTimeout,
         else => error.InvalidResponse,
     };
-}
-
-/// Hash conversion: Convert 32-byte hash to 64-char hex string using little-endian 8-byte segments
-/// This is a critical requirement from the XET protocol specification
-pub fn hashToApiHex(hash: [32]u8, allocator: Allocator) ![]u8 {
-    const hex = hashing.hashToHex(hash);
-    return allocator.dupe(u8, &hex);
-}
-
-/// Convert 64-char API hex string back to 32-byte hash
-pub fn apiHexToHash(hex: []const u8) ![32]u8 {
-    return hashing.hexToHash(hex) catch error.InvalidResponse;
 }
 
 /// Chunk range within a xorb (start and end indices)
@@ -180,7 +155,7 @@ fn parseReconstruction(allocator: Allocator, body: []const u8) !ReconstructionRe
         const term_obj = term_val.object;
         const range_obj = term_obj.get("range").?.object;
         term.* = .{
-            .hash = try apiHexToHash(term_obj.get("hash").?.string),
+            .hash = hashing.hexToHash(term_obj.get("hash").?.string) catch return error.InvalidResponse,
             .unpacked_length = @intCast(term_obj.get("unpacked_length").?.integer),
             .range = .{
                 .start = @intCast(range_obj.get("start").?.integer),
@@ -342,13 +317,12 @@ pub const CasClient = struct {
         file_hash: [32]u8,
         range: ?struct { start: u64, end: u64 },
     ) !ReconstructionResponse {
-        const hash_hex = try hashToApiHex(file_hash, self.allocator);
-        defer self.allocator.free(hash_hex);
+        const hash_hex = hashing.hashToHex(file_hash);
 
         const url = try std.fmt.allocPrint(
             self.allocator,
             "{s}/v1/reconstructions/{s}",
-            .{ self.cas_url, hash_hex },
+            .{ self.cas_url, &hash_hex },
         );
         defer self.allocator.free(url);
 
@@ -397,13 +371,12 @@ pub const CasClient = struct {
         self: *CasClient,
         chunk_hash: [32]u8,
     ) !?[]u8 {
-        const hash_hex = try hashToApiHex(chunk_hash, self.allocator);
-        defer self.allocator.free(hash_hex);
+        const hash_hex = hashing.hashToHex(chunk_hash);
 
         const url = try std.fmt.allocPrint(
             self.allocator,
             "{s}/v1/chunks/default/{s}",
-            .{ self.cas_url, hash_hex },
+            .{ self.cas_url, &hash_hex },
         );
         defer self.allocator.free(url);
 
@@ -441,13 +414,12 @@ pub const CasClient = struct {
         xorb_hash: [32]u8,
         xorb_data: []const u8,
     ) !XorbUploadResponse {
-        const hash_hex = try hashToApiHex(xorb_hash, self.allocator);
-        defer self.allocator.free(hash_hex);
+        const hash_hex = hashing.hashToHex(xorb_hash);
 
         const url = try std.fmt.allocPrint(
             self.allocator,
             "{s}/v1/xorbs/default/{s}",
-            .{ self.cas_url, hash_hex },
+            .{ self.cas_url, &hash_hex },
         );
         defer self.allocator.free(url);
 
@@ -599,46 +571,6 @@ test "parseReconstruction extracts terms and fetch info" {
     try std.testing.expectEqual(1, infos.len);
     try std.testing.expectEqualStrings("https://example.com/xorb", infos[0].url);
     try std.testing.expectEqual(999, infos[0].url_range.end);
-}
-
-test "hash conversion - API hex format" {
-    const testing = std.testing;
-    const allocator = testing.allocator;
-
-    // Test hash conversion to API hex format
-    var hash: [32]u8 = undefined;
-    for (0..32) |i| {
-        hash[i] = @intCast(i);
-    }
-
-    const hex = try hashToApiHex(hash, allocator);
-    defer allocator.free(hex);
-
-    // Verify length
-    try testing.expectEqual(64, hex.len);
-
-    // Convert back and verify
-    const hash_back = try apiHexToHash(hex);
-    try testing.expectEqualSlices(u8, &hash, &hash_back);
-}
-
-test "hash conversion - roundtrip" {
-    const testing = std.testing;
-    const allocator = testing.allocator;
-
-    // Test with known hash
-    const hash: [32]u8 = .{
-        0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
-        0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10,
-        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
-        0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00,
-    };
-
-    const hex = try hashToApiHex(hash, allocator);
-    defer allocator.free(hex);
-
-    const hash_back = try apiHexToHash(hex);
-    try testing.expectEqualSlices(u8, &hash, &hash_back);
 }
 
 test "error classification" {

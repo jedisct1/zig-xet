@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const cas_client = @import("cas_client.zig");
+const hashing = @import("hashing.zig");
 const http_proxy = @import("http_proxy.zig");
 const reconstruction = @import("reconstruction.zig");
 const ProgressCallback = @import("progress.zig").ProgressCallback;
@@ -396,7 +397,7 @@ pub fn downloadModelToWriter(
     var xet_token = try requestXetToken(allocator, io, environ, config, hf_token.value);
     defer xet_token.deinit();
 
-    const file_hash = try cas_client.apiHexToHash(config.file_hash_hex);
+    const file_hash = try hashing.hexToHash(config.file_hash_hex);
 
     var cas = try cas_client.CasClient.init(
         allocator,
@@ -436,7 +437,7 @@ pub fn downloadModelToWriterParallel(
     var xet_token = try requestXetToken(allocator, io, environ, config, hf_token.value);
     defer xet_token.deinit();
 
-    const file_hash = try cas_client.apiHexToHash(config.file_hash_hex);
+    const file_hash = try hashing.hexToHash(config.file_hash_hex);
 
     var cas = try cas_client.CasClient.init(
         allocator,
@@ -515,7 +516,7 @@ pub fn downloadModel(
     var xet_token = try requestXetToken(allocator, io, environ, config, hf_token.value);
     defer xet_token.deinit();
 
-    const file_hash = try cas_client.apiHexToHash(config.file_hash_hex);
+    const file_hash = try hashing.hexToHash(config.file_hash_hex);
 
     var cas = try cas_client.CasClient.init(
         allocator,
