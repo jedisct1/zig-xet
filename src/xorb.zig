@@ -4,48 +4,39 @@
 //! Clients upload xorbs in this form, without the footer the server adds, and ranged downloads return it too.
 
 const std = @import("std");
+const assert = std.debug.assert;
 const constants = @import("constants.zig");
 const hashing = @import("hashing.zig");
 const compression = @import("compression.zig");
 
 pub const ChunkHeader = extern struct {
     version: u8,
-    compressed_size_low: u8,
-    compressed_size_mid: u8,
-    compressed_size_high: u8,
+    compressed_size: [3]u8,
     compression_type: u8,
-    uncompressed_size_low: u8,
-    uncompressed_size_mid: u8,
-    uncompressed_size_high: u8,
+    uncompressed_size: [3]u8,
 
-    pub fn init(
-        version: u8,
-        compression_type: u8,
-        compressed_size: usize,
-        uncompressed_size: usize,
-    ) ChunkHeader {
-        return .{
+    comptime {
+        assert(@sizeOf(ChunkHeader) == 8);
+    }
+
+    pub fn init(version: u8, compression_type: u8, compressed_size: u24, uncompressed_size: u24) ChunkHeader {
+        var header: ChunkHeader = .{
             .version = version,
-            .compressed_size_low = @truncate(compressed_size),
-            .compressed_size_mid = @truncate(compressed_size >> 8),
-            .compressed_size_high = @truncate(compressed_size >> 16),
+            .compressed_size = undefined,
             .compression_type = compression_type,
-            .uncompressed_size_low = @truncate(uncompressed_size),
-            .uncompressed_size_mid = @truncate(uncompressed_size >> 8),
-            .uncompressed_size_high = @truncate(uncompressed_size >> 16),
+            .uncompressed_size = undefined,
         };
+        std.mem.writeInt(u24, &header.compressed_size, compressed_size, .little);
+        std.mem.writeInt(u24, &header.uncompressed_size, uncompressed_size, .little);
+        return header;
     }
 
-    pub fn getCompressedSize(self: ChunkHeader) usize {
-        return @as(usize, self.compressed_size_low) |
-            (@as(usize, self.compressed_size_mid) << 8) |
-            (@as(usize, self.compressed_size_high) << 16);
+    pub fn getCompressedSize(self: ChunkHeader) u24 {
+        return std.mem.readInt(u24, &self.compressed_size, .little);
     }
 
-    pub fn getUncompressedSize(self: ChunkHeader) usize {
-        return @as(usize, self.uncompressed_size_low) |
-            (@as(usize, self.uncompressed_size_mid) << 8) |
-            (@as(usize, self.uncompressed_size_high) << 16);
+    pub fn getUncompressedSize(self: ChunkHeader) u24 {
+        return std.mem.readInt(u24, &self.uncompressed_size, .little);
     }
 
     pub fn getCompressionType(self: ChunkHeader) !constants.CompressionType {
@@ -108,11 +99,11 @@ pub const XorbBuilder = struct {
             const compressed = try compression.compress(self.allocator, chunk.data, compression_type);
             defer self.allocator.free(compressed.data);
 
-            const header = ChunkHeader.init(
+            const header: ChunkHeader = .init(
                 constants.xorb_version,
                 @intFromEnum(compressed.type),
-                compressed.data.len,
-                chunk.data.len,
+                @intCast(compressed.data.len),
+                @intCast(chunk.data.len),
             );
 
             try buffer.appendSlice(self.allocator, std.mem.asBytes(&header));
@@ -228,16 +219,12 @@ pub const XorbReader = struct {
 };
 
 test "chunk header size encoding/decoding" {
-    const test_sizes = [_]usize{ 0, 1, 255, 256, 65535, 65536, 0xFFFFFF };
+    const test_sizes = [_]u24{ 0, 1, 255, 256, 65535, 65536, 0xFFFFFF };
     for (test_sizes) |size| {
         const header = ChunkHeader.init(0, 0, size, size);
         try std.testing.expectEqual(size, header.getCompressedSize());
         try std.testing.expectEqual(size, header.getUncompressedSize());
     }
-}
-
-test "chunk header is 8 bytes" {
-    try std.testing.expectEqual(8, @sizeOf(ChunkHeader));
 }
 
 test "xorb builder initialization" {
@@ -327,8 +314,8 @@ test "xorb get chunk by index" {
 fn rawChunk(
     allocator: std.mem.Allocator,
     compression_type: constants.CompressionType,
-    compressed_size: usize,
-    uncompressed_size: usize,
+    compressed_size: u24,
+    uncompressed_size: u24,
     payload: []const u8,
 ) ![]u8 {
     const header = ChunkHeader.init(constants.xorb_version, @intFromEnum(compression_type), compressed_size, uncompressed_size);
@@ -337,7 +324,7 @@ fn rawChunk(
 
 test "xorb reader rejects bad chunk headers before decompressing" {
     const allocator = std.testing.allocator;
-    const Case = struct { compressed: usize, uncompressed: usize, payload: []const u8, expected: anyerror };
+    const Case = struct { compressed: u24, uncompressed: u24, payload: []const u8, expected: anyerror };
     const cases = [_]Case{
         .{ .compressed = 4, .uncompressed = constants.max_chunk_size + 1, .payload = "abcd", .expected = error.ChunkTooLarge },
         .{ .compressed = constants.max_compressed_chunk_size + 1, .uncompressed = 4, .payload = "", .expected = error.ChunkTooLarge },
@@ -359,7 +346,7 @@ test "xorb reader rejects a chunk that decompresses to a different size" {
     defer allocator.free(compressed.data);
     try std.testing.expectEqual(constants.CompressionType.byte_grouping_4_lz4, compressed.type);
 
-    const data = try rawChunk(allocator, .byte_grouping_4_lz4, compressed.data.len, 400, compressed.data);
+    const data = try rawChunk(allocator, .byte_grouping_4_lz4, @intCast(compressed.data.len), 400, compressed.data);
     defer allocator.free(data);
     var reader = XorbReader.init(allocator, data);
     try std.testing.expect(std.meta.isError(reader.nextChunk()));
