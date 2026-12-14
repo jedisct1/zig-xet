@@ -103,8 +103,11 @@ pub const VerificationKey: [32]u8 = .{
 
 pub const HashSize: usize = 32;
 
-/// Maximum raw payload size of a xorb in bytes (64 MiB).
+/// Limit on the uncompressed chunk data in a xorb.
+/// The serialized xorb can be slightly larger.
 pub const MaxXorbSize: usize = 64 * 1024 * 1024;
+
+pub const MaxXorbChunks: usize = 8 * 1024;
 
 /// Like xet-core, readers refuse chunks that claim a larger compressed size.
 pub const MaxCompressedChunkSize: usize = 2 * MaxChunkSize;

@@ -43,44 +43,6 @@ const ChunkFetchContext = struct {
     progress_mutex: *std.Io.Mutex,
 };
 
-/// Fetch data from a presigned URL
-fn fetchFromUrl(
-    allocator: Allocator,
-    http_client: *http_proxy.Client,
-    url: []const u8,
-    byte_range: ?struct { start: u64, end: u64 },
-) ![]u8 {
-    var range_header_buf: [64]u8 = undefined;
-    var extra_headers_storage: [1]std.http.Header = undefined;
-    var extra_headers_count: usize = 0;
-
-    if (byte_range) |r| {
-        const range_header = try std.fmt.bufPrint(
-            &range_header_buf,
-            "bytes={d}-{d}",
-            .{ r.start, r.end },
-        );
-        extra_headers_storage[0] = .{ .name = "Range", .value = range_header };
-        extra_headers_count = 1;
-    }
-
-    const uri = try std.Uri.parse(url);
-    var req = try http_client.request(.GET, uri, .{
-        .extra_headers = extra_headers_storage[0..extra_headers_count],
-    });
-    defer req.deinit();
-
-    try req.sendBodiless();
-    var response = try req.receiveHead(&.{});
-
-    if (response.head.status != .ok and response.head.status != .partial_content) {
-        return error.HttpError;
-    }
-
-    var reader = response.reader(&.{});
-    return try reader.allocRemaining(allocator, .limited(128 * 1024 * 1024));
-}
-
 /// Process a single chunk - called concurrently via Io.Group
 fn processChunk(ctx: *ChunkFetchContext) void {
     if (ctx.error_occurred.load(.acquire)) return;
@@ -123,7 +85,7 @@ fn processChunkInner(ctx: *ChunkFetchContext) !ChunkResult {
         return error.NoMatchingFetchInfo;
     };
 
-    const xorb_data = try fetchFromUrl(
+    const xorb_data = try cas_client.fetchUrl(
         ctx.allocator,
         ctx.http_client,
         matching_fetch_info.url,
@@ -135,7 +97,7 @@ fn processChunkInner(ctx: *ChunkFetchContext) !ChunkResult {
     const local_end = ctx.term.range.end - matching_fetch_info.range.start;
 
     var xorb_reader = xorb.XorbReader.init(ctx.allocator, xorb_data);
-    const chunk_data = try xorb_reader.extractChunkRange(local_start, local_end);
+    const chunk_data = try xorb_reader.extractChunkRange(local_start, local_end, ctx.term.unpacked_length);
     errdefer ctx.allocator.free(chunk_data);
 
     return .{

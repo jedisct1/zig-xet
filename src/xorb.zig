@@ -189,8 +189,12 @@ pub const XorbReader = struct {
         return error.ChunkNotFound;
     }
 
-    pub fn extractChunkRange(self: *XorbReader, start: u32, end: u32) ![]u8 {
+    /// Decode chunks [start, end), which must add up to exactly `expected_len` bytes.
+    ///
+    /// Decoding stops as soon as the output goes over, so a bad response can't make us inflate more than that.
+    pub fn extractChunkRange(self: *XorbReader, start: u32, end: u32, expected_len: usize) ![]u8 {
         if (start >= end) return error.InvalidRange;
+        if (end > constants.MaxXorbChunks or expected_len > constants.MaxXorbSize) return error.RangeOutOfBounds;
 
         var reader = XorbReader.init(self.allocator, self.data);
         var current_index: u32 = 0;
@@ -199,7 +203,8 @@ pub const XorbReader = struct {
 
         while (try reader.nextChunk()) |chunk| {
             defer self.allocator.free(chunk);
-            if (current_index >= start and current_index < end) {
+            if (current_index >= start) {
+                if (chunk.len > expected_len - result.items.len) return error.SizeMismatch;
                 try result.appendSlice(self.allocator, chunk);
             }
             current_index += 1;
@@ -207,6 +212,7 @@ pub const XorbReader = struct {
         }
 
         if (current_index < end) return error.RangeOutOfBounds;
+        if (result.items.len != expected_len) return error.SizeMismatch;
 
         return result.toOwnedSlice(self.allocator);
     }
@@ -360,4 +366,24 @@ test "xorb reader accepts an empty chunk" {
     defer allocator.free(chunk);
     try std.testing.expectEqual(0, chunk.len);
     try std.testing.expectEqual(null, try reader.nextChunk());
+}
+
+test "xorb reader extracts a chunk range of the expected size" {
+    const allocator = std.testing.allocator;
+    var builder = XorbBuilder.init(allocator);
+    defer builder.deinit();
+    for ([_][]const u8{ "Chunk 0", "Chunk 1", "Chunk 2", "Chunk 3" }) |chunk| _ = try builder.addChunk(chunk);
+
+    const serialized = try builder.serialize(.None);
+    defer allocator.free(serialized);
+    var reader = XorbReader.init(allocator, serialized);
+
+    const middle = try reader.extractChunkRange(1, 3, 14);
+    defer allocator.free(middle);
+    try std.testing.expectEqualStrings("Chunk 1Chunk 2", middle);
+
+    try std.testing.expectError(error.InvalidRange, reader.extractChunkRange(2, 2, 0));
+    try std.testing.expectError(error.RangeOutOfBounds, reader.extractChunkRange(0, 10, 70));
+    try std.testing.expectError(error.SizeMismatch, reader.extractChunkRange(1, 3, 13));
+    try std.testing.expectError(error.SizeMismatch, reader.extractChunkRange(1, 3, 15));
 }

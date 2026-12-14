@@ -66,6 +66,19 @@ pub const FileReconstructor = if (has_network) struct {
         return error.NoMatchingFetchInfo;
     }
 
+    /// Download and decode the chunks of one term.
+    fn fetchTermData(
+        self: *FileReconstructor,
+        term: cas_client.ReconstructionTerm,
+        fetch_info_map: std.StringHashMapUnmanaged([]cas_client.FetchInfo),
+    ) ![]u8 {
+        const xorb_info = try self.fetchXorbForTerm(term, fetch_info_map);
+        defer self.cas.allocator.free(xorb_info.data);
+
+        var xorb_reader = xorb.XorbReader.init(self.allocator, xorb_info.data);
+        return xorb_reader.extractChunkRange(xorb_info.local_start, xorb_info.local_end, term.unpacked_length);
+    }
+
     /// Reconstruct a file from its hash
     /// Returns the complete file data
     pub fn reconstructFile(self: *FileReconstructor, file_hash: [32]u8) ![]u8 {
@@ -82,16 +95,8 @@ pub const FileReconstructor = if (has_network) struct {
 
         var offset: u64 = 0;
         for (recon.terms) |term| {
-            const xorb_info = try self.fetchXorbForTerm(term, recon.fetch_info);
-            defer self.allocator.free(xorb_info.data);
-
-            var xorb_reader = xorb.XorbReader.init(self.allocator, xorb_info.data);
-            const chunk_data = try xorb_reader.extractChunkRange(xorb_info.local_start, xorb_info.local_end);
+            const chunk_data = try self.fetchTermData(term, recon.fetch_info);
             defer self.allocator.free(chunk_data);
-
-            if (chunk_data.len != term.unpacked_length) {
-                return error.SizeMismatch;
-            }
 
             @memcpy(result[offset..][0..chunk_data.len], chunk_data);
             offset += chunk_data.len;
@@ -124,11 +129,7 @@ pub const FileReconstructor = if (has_network) struct {
         var result_offset: usize = 0;
 
         for (recon.terms) |term| {
-            const xorb_info = try self.fetchXorbForTerm(term, recon.fetch_info);
-            defer self.allocator.free(xorb_info.data);
-
-            var xorb_reader = xorb.XorbReader.init(self.allocator, xorb_info.data);
-            const chunk_data = try xorb_reader.extractChunkRange(xorb_info.local_start, xorb_info.local_end);
+            const chunk_data = try self.fetchTermData(term, recon.fetch_info);
             defer self.allocator.free(chunk_data);
 
             copyTermIntoRange(result, chunk_data, &pending_skip, &result_offset, &remaining);
@@ -136,7 +137,6 @@ pub const FileReconstructor = if (has_network) struct {
         }
 
         if (remaining != 0) return error.SizeMismatch;
-
         return result;
     }
 
@@ -158,11 +158,7 @@ pub const FileReconstructor = if (has_network) struct {
 
         var completed: u64 = 0;
         for (recon.terms) |term| {
-            const xorb_info = try self.fetchXorbForTerm(term, recon.fetch_info);
-            defer self.allocator.free(xorb_info.data);
-
-            var xorb_reader = xorb.XorbReader.init(self.allocator, xorb_info.data);
-            const chunk_data = try xorb_reader.extractChunkRange(xorb_info.local_start, xorb_info.local_end);
+            const chunk_data = try self.fetchTermData(term, recon.fetch_info);
             defer self.allocator.free(chunk_data);
 
             try writer.writeAll(chunk_data);
@@ -216,90 +212,6 @@ fn copyTermIntoRange(
     @memcpy(result[result_offset.*..][0..to_copy], slice[0..to_copy]);
     result_offset.* += to_copy;
     remaining.* -= to_copy;
-}
-
-test "xorb reader - extract chunk range" {
-    const testing = std.testing;
-    const allocator = testing.allocator;
-
-    var builder = xorb.XorbBuilder.init(allocator);
-    defer builder.deinit();
-
-    _ = try builder.addChunk("Chunk 0");
-    _ = try builder.addChunk("Chunk 1");
-    _ = try builder.addChunk("Chunk 2");
-    _ = try builder.addChunk("Chunk 3");
-
-    const serialized = try builder.serialize(.None);
-    defer allocator.free(serialized);
-
-    // Extract chunks 1-3 (exclusive end)
-    var reader = xorb.XorbReader.init(allocator, serialized);
-    const range_data = try reader.extractChunkRange(1, 3);
-    defer allocator.free(range_data);
-
-    // Should contain "Chunk 1" + "Chunk 2"
-    try testing.expectEqualSlices(u8, "Chunk 1Chunk 2", range_data);
-}
-
-test "xorb reader - extract single chunk as range" {
-    const testing = std.testing;
-    const allocator = testing.allocator;
-
-    var builder = xorb.XorbBuilder.init(allocator);
-    defer builder.deinit();
-
-    _ = try builder.addChunk("Chunk 0");
-    _ = try builder.addChunk("Chunk 1");
-    _ = try builder.addChunk("Chunk 2");
-
-    const serialized = try builder.serialize(.None);
-    defer allocator.free(serialized);
-
-    var reader = xorb.XorbReader.init(allocator, serialized);
-    const range_data = try reader.extractChunkRange(1, 2);
-    defer allocator.free(range_data);
-
-    try testing.expectEqualSlices(u8, "Chunk 1", range_data);
-}
-
-test "xorb reader - invalid range" {
-    const testing = std.testing;
-    const allocator = testing.allocator;
-
-    var builder = xorb.XorbBuilder.init(allocator);
-    defer builder.deinit();
-
-    _ = try builder.addChunk("Chunk 0");
-
-    const serialized = try builder.serialize(.None);
-    defer allocator.free(serialized);
-
-    var reader = xorb.XorbReader.init(allocator, serialized);
-
-    // Start >= end
-    const result = reader.extractChunkRange(5, 5);
-    try testing.expectError(error.InvalidRange, result);
-}
-
-test "xorb reader - range out of bounds" {
-    const testing = std.testing;
-    const allocator = testing.allocator;
-
-    var builder = xorb.XorbBuilder.init(allocator);
-    defer builder.deinit();
-
-    _ = try builder.addChunk("Chunk 0");
-    _ = try builder.addChunk("Chunk 1");
-
-    const serialized = try builder.serialize(.None);
-    defer allocator.free(serialized);
-
-    var reader = xorb.XorbReader.init(allocator, serialized);
-
-    // Request chunks beyond what exists
-    const result = reader.extractChunkRange(0, 10);
-    try testing.expectError(error.RangeOutOfBounds, result);
 }
 
 test "copyTermIntoRange applies skip and truncation" {

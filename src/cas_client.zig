@@ -234,6 +234,59 @@ fn parseReconstruction(allocator: Allocator, body: []const u8) !ReconstructionRe
     };
 }
 
+/// Inclusive byte range, as in an HTTP Range header.
+pub const ByteRange = struct { start: u64, end: u64 };
+
+/// Download `url`, or just `byte_range` of it.
+///
+/// Some servers answer a range request with a plain 200, sending either the requested bytes or the whole object.
+/// In the second case the requested part is cut out, so the caller always gets exactly what it asked for.
+pub fn fetchUrl(
+    allocator: Allocator,
+    http_client: *http_proxy.Client,
+    url: []const u8,
+    byte_range: ?ByteRange,
+) ![]u8 {
+    var range_header_buf: [64]u8 = undefined;
+    var extra_headers_storage: [1]std.http.Header = undefined;
+    var extra_headers_count: usize = 0;
+
+    if (byte_range) |r| {
+        if (r.start > r.end) return error.InvalidRange;
+        const range_header = try std.fmt.bufPrint(&range_header_buf, "bytes={d}-{d}", .{ r.start, r.end });
+        extra_headers_storage[0] = .{ .name = "Range", .value = range_header };
+        extra_headers_count = 1;
+    }
+
+    const uri = try std.Uri.parse(url);
+    var req = try http_client.request(.GET, uri, .{
+        .extra_headers = extra_headers_storage[0..extra_headers_count],
+    });
+    defer req.deinit();
+
+    try req.sendBodiless();
+    var response = try req.receiveHead(&.{});
+
+    const status = response.head.status;
+    if (status != .ok and status != .partial_content) return statusToError(status);
+
+    // A xorb is at most 64 MiB of chunk data, plus chunk headers and the footer.
+    var reader = response.reader(&.{});
+    const body = try reader.allocRemaining(allocator, .limited(80 * 1024 * 1024));
+
+    const r = byte_range orelse return body;
+    errdefer allocator.free(body);
+    const len = std.math.cast(usize, r.end - r.start + 1) orelse return error.InvalidResponse;
+    if (body.len == len) return body;
+    if (status == .partial_content) return error.InvalidResponse;
+
+    const start = std.math.cast(usize, r.start) orelse return error.InvalidResponse;
+    if (body.len < start or body.len - start < len) return error.InvalidResponse;
+    const part = try allocator.dupe(u8, body[start..][0..len]);
+    allocator.free(body);
+    return part;
+}
+
 /// Xorb upload response
 pub const XorbUploadResponse = struct {
     was_inserted: bool,
@@ -442,49 +495,10 @@ pub const CasClient = struct {
         return XorbUploadResponse{ .was_inserted = was_inserted };
     }
 
-    /// Fetch Xorb data from a URL (with optional byte range)
-    /// Returns the xorb binary data
-    pub fn fetchXorbFromUrl(
-        self: *CasClient,
-        url: []const u8,
-        byte_range: ?struct { start: u64, end: u64 },
-    ) ![]u8 {
-        var range_header_buf: [64]u8 = undefined;
-        var extra_headers_storage: [1]std.http.Header = undefined;
-        var extra_headers_count: usize = 0;
-
-        if (byte_range) |r| {
-            const range_header = try std.fmt.bufPrint(
-                &range_header_buf,
-                "bytes={d}-{d}",
-                .{ r.start, r.end },
-            );
-            extra_headers_storage[0] = .{ .name = "Range", .value = range_header };
-            extra_headers_count = 1;
-        }
-
-        // Make HTTP request with Range header if provided
-        const uri = try std.Uri.parse(url);
-        var req = try self.http_client.request(.GET, uri, .{
-            .extra_headers = extra_headers_storage[0..extra_headers_count],
-        });
-        defer req.deinit();
-
-        try req.sendBodiless();
-        var response = try req.receiveHead(&.{});
-
-        // Check status code (206 for partial content, 200 for full)
-        // Note: 403 Forbidden can occur when signed URLs expire - this should trigger
-        // a fetch info refresh in the caller
-        if (response.head.status != .ok and response.head.status != .partial_content) {
-            return statusToError(response.head.status);
-        }
-
-        var reader = response.reader(&.{});
-        // Use 80 MB limit to allow for protocol overhead while still protecting against excessive memory usage
-        // The protocol specifies 64 MiB max for Xorb content, but we need headroom for HTTP headers/overhead
-        const xorb_data = try reader.allocRemaining(self.allocator, .limited(80 * 1024 * 1024));
-        return xorb_data;
+    /// Download a xorb, or the part of it covered by `byte_range`, from a fetch_info URL.
+    /// A 403 usually means the presigned URL expired, and the reconstruction should be requested again.
+    pub fn fetchXorbFromUrl(self: *CasClient, url: []const u8, byte_range: ?ByteRange) ![]u8 {
+        return fetchUrl(self.allocator, &self.http_client, url, byte_range);
     }
 
     /// Upload Shard to CAS
