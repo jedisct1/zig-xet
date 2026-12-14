@@ -66,7 +66,7 @@ pub fn main() !void {
     _ = try builder.addChunk("Second chunk in xorb");
     _ = try builder.addChunk("Third chunk in xorb");
 
-    const xorb_data = try builder.serialize(.None);
+    const xorb_data = try builder.serialize(.none);
     defer allocator.free(xorb_data);
 
     const xorb_hash = try builder.computeHash();
@@ -98,8 +98,8 @@ pub fn main() !void {
     defer allocator.free(shard_data);
 
     std.debug.print("   - Shard size: {} bytes\n", .{shard_data.len});
-    std.debug.print("   - Header: {} bytes\n", .{xet.constants.MdbHeaderSize});
-    std.debug.print("   - Footer: {} bytes\n", .{xet.constants.MdbFooterSize});
+    std.debug.print("   - Header: {} bytes\n", .{xet.constants.mdb_header_size});
+    std.debug.print("   - Footer: {} bytes\n", .{xet.constants.mdb_footer_size});
 
     std.debug.print("\nAll XET protocol components working!\n", .{});
     std.debug.print("\nRun 'zig build test' to run the comprehensive test suite.\n", .{});

@@ -3,14 +3,14 @@
 const std = @import("std");
 const constants = @import("constants.zig");
 
-pub const Hash = [constants.HashSize]u8;
+pub const Hash = [constants.hash_size]u8;
 
 pub fn computeDataHash(data: []const u8) Hash {
-    return keyedHash(constants.DataKey, data);
+    return keyedHash(constants.data_key, data);
 }
 
 pub fn computeInternalNodeHash(data: []const u8) Hash {
-    return keyedHash(constants.InternalNodeKey, data);
+    return keyedHash(constants.internal_node_key, data);
 }
 
 /// Apply the final keyed-hash step that turns a file's Merkle root into its
@@ -18,7 +18,7 @@ pub fn computeInternalNodeHash(data: []const u8) Hash {
 /// computeFileHashFromChunks, which also covers the empty-file case where the
 /// file hash is the all-zero hash rather than the keyed hash of a zero root.
 pub fn computeFileHash(merkle_root: Hash) Hash {
-    return computeFileHashWithSalt(merkle_root, constants.FileHashKey);
+    return computeFileHashWithSalt(merkle_root, constants.file_hash_key);
 }
 
 /// Compute file hash with a custom salt/key.
@@ -29,7 +29,7 @@ pub fn computeFileHashWithSalt(merkle_root: Hash, salt: [32]u8) Hash {
 }
 
 pub fn computeVerificationHash(data: []const u8) Hash {
-    return keyedHash(constants.VerificationKey, data);
+    return keyedHash(constants.verification_key, data);
 }
 
 /// Compute a BLAKE3 keyed hash.
@@ -85,7 +85,7 @@ pub fn sha256DigestToHash(digest: [32]u8) Hash {
 /// The first chunk of a file is always a candidate, whatever its hash.
 pub fn isGlobalDedupEligible(chunk_hash: Hash) bool {
     const value = std.mem.readInt(u64, chunk_hash[24..32], .little);
-    return value % constants.GlobalDedupModulus == 0;
+    return value % constants.global_dedup_modulus == 0;
 }
 
 pub const MerkleNode = struct {
@@ -93,18 +93,18 @@ pub const MerkleNode = struct {
     size: u64,
 };
 
-const MeanTreeBranchingFactor: u64 = 4;
+const mean_tree_branching_factor: u64 = 4;
 
 fn nextMergeCut(nodes: []const MerkleNode) usize {
     if (nodes.len <= 2) {
         return nodes.len;
     }
 
-    const end = @min(2 * MeanTreeBranchingFactor + 1, nodes.len);
+    const end = @min(2 * mean_tree_branching_factor + 1, nodes.len);
 
     for (2..end) |i| {
         const hash_as_u64 = std.mem.readInt(u64, nodes[i].hash[24..32], .little);
-        if (hash_as_u64 % MeanTreeBranchingFactor == 0) {
+        if (hash_as_u64 % mean_tree_branching_factor == 0) {
             return i + 1;
         }
     }

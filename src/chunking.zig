@@ -53,14 +53,14 @@ pub const Chunker = struct {
     }
 
     inline fn updateHash(self: *Chunker, byte: u8) void {
-        self.hash = self.hash +% (self.hash +% constants.GearHashTable[byte]);
+        self.hash = self.hash +% (self.hash +% constants.gear_hash_table[byte]);
     }
 
     inline fn isBoundary(self: *Chunker) bool {
         const chunk_size = self.position - self.chunk_start;
-        if (chunk_size >= constants.MaxChunkSize) return true;
-        if (chunk_size < constants.MinChunkSize) return false;
-        return (self.hash & constants.GearHashMask) == 0;
+        if (chunk_size >= constants.max_chunk_size) return true;
+        if (chunk_size < constants.min_chunk_size) return false;
+        return (self.hash & constants.gear_hash_mask) == 0;
     }
 
     /// Look for the end of the pending chunk.
@@ -83,7 +83,7 @@ pub const Chunker = struct {
             self.position += 1;
 
             const chunk_size = self.position - self.chunk_start;
-            if (self.first_chunk and chunk_size < constants.MinChunkSize - 64 - 1) continue;
+            if (self.first_chunk and chunk_size < constants.min_chunk_size - 64 - 1) continue;
 
             self.updateHash(byte);
 
@@ -106,9 +106,9 @@ pub const Chunker = struct {
         if (remaining == 0) return null;
 
         const options = ultracdc.ChunkerOptions{
-            .min_size = constants.MinChunkSize,
-            .normal_size = constants.TargetChunkSize,
-            .max_size = constants.MaxChunkSize,
+            .min_size = constants.min_chunk_size,
+            .normal_size = constants.target_chunk_size,
+            .max_size = constants.max_chunk_size,
         };
 
         const cutpoint = ultracdc.UltraCDC.find(options, data, remaining);
@@ -239,7 +239,7 @@ test "chunk sizes are within bounds" {
     for (chunks.items, 0..) |chunk, i| {
         const size = chunk.size();
         if (i < chunks.items.len - 1) {
-            try std.testing.expect(size <= constants.MaxChunkSize);
+            try std.testing.expect(size <= constants.max_chunk_size);
         }
         try std.testing.expect(size > 0);
     }
@@ -248,13 +248,13 @@ test "chunk sizes are within bounds" {
 test "max chunk size enforcement" {
     const allocator = std.testing.allocator;
 
-    const data: [constants.MaxChunkSize * 2]u8 = @splat(0);
+    const data: [constants.max_chunk_size * 2]u8 = @splat(0);
     var chunks = try chunkBuffer(allocator, &data);
     defer chunks.deinit(allocator);
 
     try std.testing.expect(chunks.items.len >= 2);
     for (chunks.items[0 .. chunks.items.len - 1]) |chunk| {
-        try std.testing.expectEqual(constants.MaxChunkSize, chunk.size());
+        try std.testing.expectEqual(constants.max_chunk_size, chunk.size());
     }
 }
 
@@ -300,7 +300,7 @@ test "ultracdc chunk sizes are within bounds" {
     for (chunks.items, 0..) |chunk, i| {
         const size = chunk.size();
         if (i < chunks.items.len - 1) {
-            try std.testing.expect(size <= constants.MaxChunkSize);
+            try std.testing.expect(size <= constants.max_chunk_size);
         }
         try std.testing.expect(size > 0);
     }

@@ -85,7 +85,7 @@ try xet.bucket_api.registerFile(allocator, io, environ, bucket, hf_token, "model
 
 `uploadDataWithCompression()` lets you pick the compression.
 
-`.ByteGrouping4LZ4` usually does better than plain LZ4 on float weights.
+`.byte_grouping_4_lz4` usually does better than plain LZ4 on float weights.
 
 If you want to see what an upload would send without sending anything, `xet.upload.planUpload()` gives you the xorbs, the shard and the file hash.
 

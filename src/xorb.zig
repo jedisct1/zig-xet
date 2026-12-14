@@ -84,9 +84,9 @@ pub const XorbBuilder = struct {
 
     /// Same as addChunk, for callers that already have the chunk hash.
     pub fn addHashedChunk(self: *XorbBuilder, hash: hashing.Hash, data: []const u8) !bool {
-        if (data.len > constants.MaxChunkSize) return error.ChunkTooLarge;
-        if (self.chunks.items.len >= constants.MaxXorbChunks or
-            self.total_size + data.len > constants.MaxXorbSize)
+        if (data.len > constants.max_chunk_size) return error.ChunkTooLarge;
+        if (self.chunks.items.len >= constants.max_xorb_chunks or
+            self.total_size + data.len > constants.max_xorb_size)
         {
             return false;
         }
@@ -109,7 +109,7 @@ pub const XorbBuilder = struct {
             defer self.allocator.free(compressed.data);
 
             const header = ChunkHeader.init(
-                constants.XorbVersion,
+                constants.xorb_version,
                 @intFromEnum(compressed.type),
                 compressed.data.len,
                 chunk.data.len,
@@ -155,21 +155,21 @@ pub const XorbReader = struct {
     pub fn nextChunk(self: *XorbReader) !?[]u8 {
         if (self.position >= self.data.len) return null;
 
-        if (self.position + constants.XorbChunkHeaderSize > self.data.len) return error.TruncatedXorb;
+        if (self.position + constants.xorb_chunk_header_size > self.data.len) return error.TruncatedXorb;
 
-        const header_bytes = self.data[self.position .. self.position + constants.XorbChunkHeaderSize];
+        const header_bytes = self.data[self.position .. self.position + constants.xorb_chunk_header_size];
         const header = std.mem.bytesToValue(ChunkHeader, header_bytes[0..@sizeOf(ChunkHeader)]);
 
-        if (header.version != constants.XorbVersion) return error.UnsupportedVersion;
+        if (header.version != constants.xorb_version) return error.UnsupportedVersion;
 
-        self.position += constants.XorbChunkHeaderSize;
+        self.position += constants.xorb_chunk_header_size;
 
         const compressed_size = header.getCompressedSize();
         const uncompressed_size = header.getUncompressedSize();
         const compression_type = try header.getCompressionType();
 
-        if (uncompressed_size > constants.MaxChunkSize) return error.ChunkTooLarge;
-        if (compressed_size > constants.MaxCompressedChunkSize) return error.ChunkTooLarge;
+        if (uncompressed_size > constants.max_chunk_size) return error.ChunkTooLarge;
+        if (compressed_size > constants.max_compressed_chunk_size) return error.ChunkTooLarge;
         if (compressed_size > self.data.len - self.position) return error.TruncatedXorb;
 
         const compressed_data = self.data[self.position .. self.position + compressed_size];
@@ -203,7 +203,7 @@ pub const XorbReader = struct {
     /// Decoding stops as soon as the output goes over, so a bad response can't make us inflate more than that.
     pub fn extractChunkRange(self: *XorbReader, start: u32, end: u32, expected_len: usize) ![]u8 {
         if (start >= end) return error.InvalidRange;
-        if (end > constants.MaxXorbChunks or expected_len > constants.MaxXorbSize) return error.RangeOutOfBounds;
+        if (end > constants.max_xorb_chunks or expected_len > constants.max_xorb_size) return error.RangeOutOfBounds;
 
         var reader = XorbReader.init(self.allocator, self.data);
         var current_index: u32 = 0;
@@ -271,7 +271,7 @@ test "xorb serialization and deserialization" {
     _ = try builder.addChunk("Second chunk");
     _ = try builder.addChunk("Third chunk");
 
-    const serialized = try builder.serialize(.None);
+    const serialized = try builder.serialize(.none);
     defer allocator.free(serialized);
 
     var reader = XorbReader.init(allocator, serialized);
@@ -314,7 +314,7 @@ test "xorb get chunk by index" {
     _ = try builder.addChunk("Chunk 1");
     _ = try builder.addChunk("Chunk 2");
 
-    const serialized = try builder.serialize(.None);
+    const serialized = try builder.serialize(.none);
     defer allocator.free(serialized);
 
     var reader = XorbReader.init(allocator, serialized);
@@ -331,7 +331,7 @@ fn rawChunk(
     uncompressed_size: usize,
     payload: []const u8,
 ) ![]u8 {
-    const header = ChunkHeader.init(constants.XorbVersion, @intFromEnum(compression_type), compressed_size, uncompressed_size);
+    const header = ChunkHeader.init(constants.xorb_version, @intFromEnum(compression_type), compressed_size, uncompressed_size);
     return std.mem.concat(allocator, u8, &.{ std.mem.asBytes(&header), payload });
 }
 
@@ -339,13 +339,13 @@ test "xorb reader rejects bad chunk headers before decompressing" {
     const allocator = std.testing.allocator;
     const Case = struct { compressed: usize, uncompressed: usize, payload: []const u8, expected: anyerror };
     const cases = [_]Case{
-        .{ .compressed = 4, .uncompressed = constants.MaxChunkSize + 1, .payload = "abcd", .expected = error.ChunkTooLarge },
-        .{ .compressed = constants.MaxCompressedChunkSize + 1, .uncompressed = 4, .payload = "", .expected = error.ChunkTooLarge },
+        .{ .compressed = 4, .uncompressed = constants.max_chunk_size + 1, .payload = "abcd", .expected = error.ChunkTooLarge },
+        .{ .compressed = constants.max_compressed_chunk_size + 1, .uncompressed = 4, .payload = "", .expected = error.ChunkTooLarge },
         .{ .compressed = 8, .uncompressed = 8, .payload = "abcd", .expected = error.TruncatedXorb },
         .{ .compressed = 4, .uncompressed = 5, .payload = "abcd", .expected = error.InvalidUncompressedSize },
     };
     for (cases) |case| {
-        const data = try rawChunk(allocator, .None, case.compressed, case.uncompressed, case.payload);
+        const data = try rawChunk(allocator, .none, case.compressed, case.uncompressed, case.payload);
         defer allocator.free(data);
         var reader = XorbReader.init(allocator, data);
         try std.testing.expectError(case.expected, reader.nextChunk());
@@ -355,11 +355,11 @@ test "xorb reader rejects bad chunk headers before decompressing" {
 test "xorb reader rejects a chunk that decompresses to a different size" {
     const allocator = std.testing.allocator;
     const original: [405]u8 = @splat(0);
-    const compressed = try compression.compress(allocator, &original, .ByteGrouping4LZ4);
+    const compressed = try compression.compress(allocator, &original, .byte_grouping_4_lz4);
     defer allocator.free(compressed.data);
-    try std.testing.expectEqual(constants.CompressionType.ByteGrouping4LZ4, compressed.type);
+    try std.testing.expectEqual(constants.CompressionType.byte_grouping_4_lz4, compressed.type);
 
-    const data = try rawChunk(allocator, .ByteGrouping4LZ4, compressed.data.len, 400, compressed.data);
+    const data = try rawChunk(allocator, .byte_grouping_4_lz4, compressed.data.len, 400, compressed.data);
     defer allocator.free(data);
     var reader = XorbReader.init(allocator, data);
     try std.testing.expect(std.meta.isError(reader.nextChunk()));
@@ -367,7 +367,7 @@ test "xorb reader rejects a chunk that decompresses to a different size" {
 
 test "xorb reader accepts an empty chunk" {
     const allocator = std.testing.allocator;
-    const data = try rawChunk(allocator, .None, 0, 0, "");
+    const data = try rawChunk(allocator, .none, 0, 0, "");
     defer allocator.free(data);
 
     var reader = XorbReader.init(allocator, data);
@@ -382,9 +382,9 @@ test "xorb builder enforces the chunk limits" {
     var builder = XorbBuilder.init(allocator);
     defer builder.deinit();
 
-    const too_big: [constants.MaxChunkSize + 1]u8 = @splat(0);
+    const too_big: [constants.max_chunk_size + 1]u8 = @splat(0);
     try std.testing.expectError(error.ChunkTooLarge, builder.addChunk(&too_big));
-    for (0..constants.MaxXorbChunks) |_| try std.testing.expect(try builder.addChunk("x"));
+    for (0..constants.max_xorb_chunks) |_| try std.testing.expect(try builder.addChunk("x"));
     try std.testing.expect(!try builder.addChunk("x"));
 }
 
@@ -394,7 +394,7 @@ test "xorb reader extracts a chunk range of the expected size" {
     defer builder.deinit();
     for ([_][]const u8{ "Chunk 0", "Chunk 1", "Chunk 2", "Chunk 3" }) |chunk| _ = try builder.addChunk(chunk);
 
-    const serialized = try builder.serialize(.None);
+    const serialized = try builder.serialize(.none);
     defer allocator.free(serialized);
     var reader = XorbReader.init(allocator, serialized);
 

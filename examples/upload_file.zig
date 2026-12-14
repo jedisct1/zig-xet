@@ -26,7 +26,7 @@ pub fn main(init: std.process.Init) !void {
     var file_path: ?[]const u8 = null;
     var bucket_id: ?[]const u8 = null;
     var remote_path: ?[]const u8 = null;
-    var compression_type: xet.constants.CompressionType = .LZ4;
+    var compression_type: xet.constants.CompressionType = .lz4;
     var chunking_algorithm: xet.chunking.ChunkingAlgorithm = .gearhash;
 
     var i: usize = 1;

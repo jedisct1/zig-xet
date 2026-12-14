@@ -124,14 +124,14 @@ pub fn benchmarkMerkleTree(allocator: std.mem.Allocator, io: Io) !BenchmarkResul
     };
 }
 
-pub fn benchmarkLZ4Compression(allocator: std.mem.Allocator, io: Io) !BenchmarkResult {
+pub fn benchmarkLz4Compression(allocator: std.mem.Allocator, io: Io) !BenchmarkResult {
     const data_size = 50 * 1024 * 1024;
     const data = try generateRandomData(allocator, data_size, 98765);
     defer allocator.free(data);
 
     const start = Io.Clock.Timestamp.now(io, .boot);
 
-    const result = try compression.compress(allocator, data, .LZ4);
+    const result = try compression.compress(allocator, data, .lz4);
     defer allocator.free(result.data);
 
     const duration = elapsedNs(start, io);
@@ -146,12 +146,12 @@ pub fn benchmarkLZ4Compression(allocator: std.mem.Allocator, io: Io) !BenchmarkR
     };
 }
 
-pub fn benchmarkLZ4Decompression(allocator: std.mem.Allocator, io: Io) !BenchmarkResult {
+pub fn benchmarkLz4Decompression(allocator: std.mem.Allocator, io: Io) !BenchmarkResult {
     const data_size = 50 * 1024 * 1024;
     const data = try generateRandomData(allocator, data_size, 98765);
     defer allocator.free(data);
 
-    const compressed = try compression.compress(allocator, data, .LZ4);
+    const compressed = try compression.compress(allocator, data, .lz4);
     defer allocator.free(compressed.data);
 
     const start = Io.Clock.Timestamp.now(io, .boot);
@@ -182,7 +182,7 @@ pub fn benchmarkByteGrouping4LZ4(allocator: std.mem.Allocator, io: Io) !Benchmar
 
     const start = Io.Clock.Timestamp.now(io, .boot);
 
-    const result = try compression.compress(allocator, data, .ByteGrouping4LZ4);
+    const result = try compression.compress(allocator, data, .byte_grouping_4_lz4);
     defer allocator.free(result.data);
 
     const duration = elapsedNs(start, io);
@@ -215,7 +215,7 @@ pub fn benchmarkXorbSerialization(allocator: std.mem.Allocator, io: Io) !Benchma
 
     const start = Io.Clock.Timestamp.now(io, .boot);
 
-    const serialized = try builder.serialize(.None);
+    const serialized = try builder.serialize(.none);
     defer allocator.free(serialized);
 
     const duration = elapsedNs(start, io);
@@ -317,8 +317,8 @@ pub fn runAllBenchmarks(allocator: std.mem.Allocator, io: Io) !void {
         .{ .name = "Chunking", .func = benchmarkChunking },
         .{ .name = "Hashing", .func = benchmarkHashing },
         .{ .name = "Merkle Tree", .func = benchmarkMerkleTree },
-        .{ .name = "LZ4 Compression", .func = benchmarkLZ4Compression },
-        .{ .name = "LZ4 Decompression", .func = benchmarkLZ4Decompression },
+        .{ .name = "LZ4 Compression", .func = benchmarkLz4Compression },
+        .{ .name = "LZ4 Decompression", .func = benchmarkLz4Decompression },
         .{ .name = "ByteGrouping4LZ4", .func = benchmarkByteGrouping4LZ4 },
         .{ .name = "Xorb Serialization", .func = benchmarkXorbSerialization },
         .{ .name = "End-to-End", .func = benchmarkEndToEnd },

@@ -33,8 +33,8 @@ fn lz4FrameCompress(allocator: std.mem.Allocator, data: []const u8) ![]u8 {
 }
 
 /// Compress `payload` with LZ4. If that does not shrink below `original.len`,
-/// fall back to a copy of `original` (the untransformed bytes) tagged as `.None`.
-fn compressLZ4(
+/// fall back to a copy of `original` (the untransformed bytes) tagged as `.none`.
+fn compressLz4(
     allocator: std.mem.Allocator,
     payload: []const u8,
     original: []const u8,
@@ -44,7 +44,7 @@ fn compressLZ4(
 
     if (compressed_data.len >= original.len) {
         allocator.free(compressed_data);
-        return .{ .data = try allocator.dupe(u8, original), .type = .None };
+        return .{ .data = try allocator.dupe(u8, original), .type = .none };
     }
 
     return .{ .data = compressed_data, .type = compression_type };
@@ -56,21 +56,21 @@ pub fn compress(
     compression_type: constants.CompressionType,
 ) !CompressionResult {
     switch (compression_type) {
-        .None => {
-            return .{ .data = try allocator.dupe(u8, data), .type = .None };
+        .none => {
+            return .{ .data = try allocator.dupe(u8, data), .type = .none };
         },
-        .LZ4 => {
-            return compressLZ4(allocator, data, data, .LZ4);
+        .lz4 => {
+            return compressLz4(allocator, data, data, .lz4);
         },
-        .ByteGrouping4LZ4 => {
+        .byte_grouping_4_lz4 => {
             const grouped = try applyByteGrouping(allocator, data);
             defer allocator.free(grouped);
-            return compressLZ4(allocator, grouped, data, .ByteGrouping4LZ4);
+            return compressLz4(allocator, grouped, data, .byte_grouping_4_lz4);
         },
-        .FullBitsliceLZ4 => {
+        .full_bitslice_lz4 => {
             const bitsliced = try applyFullBitslice(allocator, data);
             defer allocator.free(bitsliced);
-            return compressLZ4(allocator, bitsliced, data, .FullBitsliceLZ4);
+            return compressLz4(allocator, bitsliced, data, .full_bitslice_lz4);
         },
     }
 }
@@ -97,21 +97,21 @@ pub fn decompress(
     uncompressed_size: usize,
 ) ![]u8 {
     switch (compression_type) {
-        .None => {
+        .none => {
             if (data.len != uncompressed_size) {
                 return error.InvalidUncompressedSize;
             }
             return allocator.dupe(u8, data);
         },
-        .LZ4 => {
+        .lz4 => {
             return lz4FrameDecompress(allocator, data, uncompressed_size);
         },
-        .ByteGrouping4LZ4 => {
+        .byte_grouping_4_lz4 => {
             const lz4_decompressed = try lz4FrameDecompress(allocator, data, uncompressed_size);
             defer allocator.free(lz4_decompressed);
             return reverseByteGrouping(allocator, lz4_decompressed);
         },
-        .FullBitsliceLZ4 => {
+        .full_bitslice_lz4 => {
             const lz4_decompressed = try lz4FrameDecompress(allocator, data, uncompressed_size);
             defer allocator.free(lz4_decompressed);
             return reverseFullBitslice(allocator, lz4_decompressed);
@@ -229,18 +229,18 @@ test "compress with no compression" {
     const allocator = std.testing.allocator;
     const data = "Hello, World!";
 
-    const result = try compress(allocator, data, .None);
+    const result = try compress(allocator, data, .none);
     defer allocator.free(result.data);
 
     try std.testing.expectEqualSlices(u8, data, result.data);
-    try std.testing.expectEqual(constants.CompressionType.None, result.type);
+    try std.testing.expectEqual(constants.CompressionType.none, result.type);
 }
 
 test "decompress with no compression" {
     const allocator = std.testing.allocator;
     const data = "Hello, World!";
 
-    const result = try decompress(allocator, data, .None, data.len);
+    const result = try decompress(allocator, data, .none, data.len);
     defer allocator.free(result);
 
     try std.testing.expectEqualSlices(u8, data, result);
@@ -307,11 +307,11 @@ test "LZ4 compression and decompression" {
     const original = base_str ++ base_str ++ base_str ++ base_str ++ base_str ++
         base_str ++ base_str ++ base_str ++ base_str ++ base_str;
 
-    const compressed_result = try compress(allocator, original, .LZ4);
+    const compressed_result = try compress(allocator, original, .lz4);
     defer allocator.free(compressed_result.data);
 
     try std.testing.expect(compressed_result.data.len < original.len);
-    try std.testing.expectEqual(constants.CompressionType.LZ4, compressed_result.type);
+    try std.testing.expectEqual(constants.CompressionType.lz4, compressed_result.type);
 
     const decompressed = try decompress(
         allocator,
@@ -332,7 +332,7 @@ test "LZ4 with incompressible data" {
     var data: [100]u8 = undefined;
     random.bytes(&data);
 
-    const result = try compress(allocator, &data, .LZ4);
+    const result = try compress(allocator, &data, .lz4);
     defer allocator.free(result.data);
 
     // Should fall back to no compression if it doesn't reduce size
@@ -348,12 +348,12 @@ test "ByteGrouping4LZ4 compression and decompression" {
         base_pattern ++ base_pattern ++ base_pattern ++ base_pattern ++ base_pattern ++
         base_pattern ++ base_pattern ++ base_pattern ++ base_pattern ++ base_pattern;
 
-    const compressed_result = try compress(allocator, &pattern, .ByteGrouping4LZ4);
+    const compressed_result = try compress(allocator, &pattern, .byte_grouping_4_lz4);
     defer allocator.free(compressed_result.data);
 
     // ByteGrouping should improve compression for this pattern
     try std.testing.expect(compressed_result.data.len < pattern.len);
-    try std.testing.expectEqual(constants.CompressionType.ByteGrouping4LZ4, compressed_result.type);
+    try std.testing.expectEqual(constants.CompressionType.byte_grouping_4_lz4, compressed_result.type);
 
     const decompressed = try decompress(
         allocator,
@@ -371,10 +371,10 @@ test "ByteGrouping4LZ4 falls back to None when not smaller" {
     // Small, incompressible data; grouped form would not shrink.
     const data = "abcd";
 
-    const compressed_result = try compress(allocator, data, .ByteGrouping4LZ4);
+    const compressed_result = try compress(allocator, data, .byte_grouping_4_lz4);
     defer allocator.free(compressed_result.data);
 
-    try std.testing.expectEqual(constants.CompressionType.None, compressed_result.type);
+    try std.testing.expectEqual(constants.CompressionType.none, compressed_result.type);
     try std.testing.expectEqualSlices(u8, data, compressed_result.data);
 }
 
@@ -382,7 +382,7 @@ test "LZ4 compression with small data" {
     const allocator = std.testing.allocator;
     const original = "Hi";
 
-    const compressed_result = try compress(allocator, original, .LZ4);
+    const compressed_result = try compress(allocator, original, .lz4);
     defer allocator.free(compressed_result.data);
 
     // Small data might not compress well, but should still work
@@ -487,11 +487,11 @@ test "ByteGrouping4LZ4 with model-like data" {
     }
 
     // Compress with regular LZ4
-    const lz4_result = try compress(allocator, data, .LZ4);
+    const lz4_result = try compress(allocator, data, .lz4);
     defer allocator.free(lz4_result.data);
 
     // Compress with ByteGrouping4LZ4
-    const bg4_result = try compress(allocator, data, .ByteGrouping4LZ4);
+    const bg4_result = try compress(allocator, data, .byte_grouping_4_lz4);
     defer allocator.free(bg4_result.data);
 
     // ByteGrouping4LZ4 should compress better for this pattern
@@ -583,10 +583,10 @@ test "FullBitsliceLZ4 falls back to None when not smaller" {
     // Very small, hard-to-compress data should not stay bitsliced when falling back.
     const data = "abc";
 
-    const compressed_result = try compress(allocator, data, .FullBitsliceLZ4);
+    const compressed_result = try compress(allocator, data, .full_bitslice_lz4);
     defer allocator.free(compressed_result.data);
 
-    try std.testing.expectEqual(constants.CompressionType.None, compressed_result.type);
+    try std.testing.expectEqual(constants.CompressionType.none, compressed_result.type);
     try std.testing.expectEqualSlices(u8, data, compressed_result.data);
 }
 
@@ -598,11 +598,11 @@ test "FullBitsliceLZ4 compression and decompression" {
         base_pattern ++ base_pattern ++ base_pattern ++ base_pattern ++ base_pattern ++
         base_pattern ++ base_pattern ++ base_pattern ++ base_pattern ++ base_pattern;
 
-    const compressed_result = try compress(allocator, &pattern, .FullBitsliceLZ4);
+    const compressed_result = try compress(allocator, &pattern, .full_bitslice_lz4);
     defer allocator.free(compressed_result.data);
 
     try std.testing.expect(compressed_result.data.len < pattern.len);
-    try std.testing.expectEqual(constants.CompressionType.FullBitsliceLZ4, compressed_result.type);
+    try std.testing.expectEqual(constants.CompressionType.full_bitslice_lz4, compressed_result.type);
 
     const decompressed = try decompress(
         allocator,
@@ -628,10 +628,10 @@ test "FullBitsliceLZ4 with model-like data" {
         data[idx + 3] = 0x3F;
     }
 
-    const lz4_result = try compress(allocator, data, .LZ4);
+    const lz4_result = try compress(allocator, data, .lz4);
     defer allocator.free(lz4_result.data);
 
-    const fbs_result = try compress(allocator, data, .FullBitsliceLZ4);
+    const fbs_result = try compress(allocator, data, .full_bitslice_lz4);
     defer allocator.free(fbs_result.data);
 
     const decompressed = try decompress(

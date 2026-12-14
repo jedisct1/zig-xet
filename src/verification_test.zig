@@ -155,23 +155,23 @@ test "protocol constants" {
         102, 151, 245, 119, 91,  149, 80, 222, 49,  53,  203, 172, 165, 151, 24,  28,
         157, 228, 33,  16,  155, 235, 43, 88,  180, 208, 176, 75,  147, 173, 242, 41,
     };
-    try testing.expectEqualSlices(u8, &expected_data_key, &constants.DataKey);
+    try testing.expectEqualSlices(u8, &expected_data_key, &constants.data_key);
 
     const expected_internal_key = [_]u8{
         1,  126, 197, 199, 165, 71,  41,  150, 253, 148, 102, 102, 180, 138, 2,   230,
         93, 221, 83,  111, 55,  199, 109, 210, 248, 99,  82,  230, 74,  83,  113, 63,
     };
-    try testing.expectEqualSlices(u8, &expected_internal_key, &constants.InternalNodeKey);
+    try testing.expectEqualSlices(u8, &expected_internal_key, &constants.internal_node_key);
 
     // Verify chunking constants
-    try testing.expectEqual(@as(usize, 64 * 1024), constants.TargetChunkSize);
-    try testing.expectEqual(@as(usize, 8 * 1024), constants.MinChunkSize);
-    try testing.expectEqual(@as(usize, 128 * 1024), constants.MaxChunkSize);
-    try testing.expectEqual(@as(u64, 0xFFFF000000000000), constants.GearHashMask);
+    try testing.expectEqual(@as(usize, 64 * 1024), constants.target_chunk_size);
+    try testing.expectEqual(@as(usize, 8 * 1024), constants.min_chunk_size);
+    try testing.expectEqual(@as(usize, 128 * 1024), constants.max_chunk_size);
+    try testing.expectEqual(@as(u64, 0xFFFF000000000000), constants.gear_hash_mask);
 }
 
 test "gearhash table" {
-    try testing.expectEqual(@as(usize, 256), constants.GearHashTable.len);
+    try testing.expectEqual(@as(usize, 256), constants.gear_hash_table.len);
 
     const expected_first_10 = [_]u64{
         0xb088d3a9e840f559,
@@ -187,7 +187,7 @@ test "gearhash table" {
     };
 
     for (expected_first_10, 0..) |expected, i| {
-        try testing.expectEqual(expected, constants.GearHashTable[i]);
+        try testing.expectEqual(expected, constants.gear_hash_table[i]);
     }
 }
 

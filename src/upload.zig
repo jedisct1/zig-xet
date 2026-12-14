@@ -171,7 +171,7 @@ fn buildShard(
     const first_chunk: ?ChunkLocation = if (chunk_hashes.len > 0) locations.get(chunk_hashes[0]).? else null;
 
     for (xorbs, xorb_hashes, 0..) |*xorb_builder, xorb_hash, xorb_index| {
-        const entries = try allocator.alloc(shard.CASChunkSequenceEntry, xorb_builder.chunks.items.len);
+        const entries = try allocator.alloc(shard.CasChunkSequenceEntry, xorb_builder.chunks.items.len);
         defer allocator.free(entries);
 
         var byte_offset: u32 = 0;
@@ -184,14 +184,14 @@ fn buildShard(
                 .chunk_hash = chunk.hash,
                 .byte_range_start = byte_offset,
                 .unpacked_segment_size = @intCast(chunk.data.len),
-                .flags = if (starts_file or hashing.isGlobalDedupEligible(chunk.hash)) constants.MdbChunkFlagGlobalDedup else 0,
+                .flags = if (starts_file or hashing.isGlobalDedupEligible(chunk.hash)) constants.mdb_chunk_flag_global_dedup else 0,
                 .reserved = 0,
             };
             byte_offset += @intCast(chunk.data.len);
         }
 
         // The server adds a footer to the xorb, so we can't know its stored size.
-        try builder.addCASInfo(xorb_hash, entries, @intCast(xorb_builder.total_size), 0);
+        try builder.addCasInfo(xorb_hash, entries, @intCast(xorb_builder.total_size), 0);
     }
 
     return builder.serializeForUpload();
@@ -202,7 +202,7 @@ pub fn uploadData(
     cas: *cas_client.CasClient,
     data: []const u8,
 ) !UploadResult {
-    return uploadDataWithOptions(allocator, cas, data, .LZ4, .gearhash);
+    return uploadDataWithOptions(allocator, cas, data, .lz4, .gearhash);
 }
 
 pub fn uploadDataWithCompression(
@@ -248,7 +248,7 @@ fn xofData(allocator: Allocator, seed: []const u8, len: usize) ![]u8 {
 }
 
 fn record(comptime T: type, data: []const u8, index: usize) T {
-    return std.mem.bytesToValue(T, data[index * constants.MdbEntrySize ..][0..constants.MdbEntrySize]);
+    return std.mem.bytesToValue(T, data[index * constants.mdb_entry_size ..][0..constants.mdb_entry_size]);
 }
 
 test "upload plan matches the reference implementation" {
@@ -279,12 +279,12 @@ test "upload plan for empty data registers an empty file" {
 
     try std.testing.expectEqual(0, plan.xorbs.len);
     try std.testing.expect(std.mem.allEqual(u8, &plan.file_hash, 0));
-    try std.testing.expectEqual(5 * constants.MdbEntrySize, plan.shard.len);
+    try std.testing.expectEqual(5 * constants.mdb_entry_size, plan.shard.len);
 
     const file_header = record(shard.FileDataSequenceHeader, plan.shard, 1);
     try std.testing.expectEqual(0, file_header.entry_count);
     try std.testing.expectEqual(
-        constants.MdbFileFlagWithVerification | constants.MdbFileFlagWithMetadataExt,
+        constants.mdb_file_flag_with_verification | constants.mdb_file_flag_with_metadata_ext,
         file_header.file_flags,
     );
     const metadata = record(shard.FileMetadataExt, plan.shard, 2);
@@ -335,9 +335,9 @@ test "repeated chunks are stored once and the terms rebuild the data" {
     try std.testing.expectEqualSlices(u8, data, rebuilt.items);
 
     // After the file block: metadata extension, bookend, then the CAS block.
-    const cas_header = record(shard.CASChunkSequenceHeader, plan.shard, 2 + 2 * term_count + 2);
+    const cas_header = record(shard.CasChunkSequenceHeader, plan.shard, 2 + 2 * term_count + 2);
     try std.testing.expectEqual(stored.len, cas_header.entry_count);
     try std.testing.expectEqual(0, cas_header.serialized_xorb_size);
-    const first_chunk = record(shard.CASChunkSequenceEntry, plan.shard, 2 + 2 * term_count + 3);
-    try std.testing.expectEqual(constants.MdbChunkFlagGlobalDedup, first_chunk.flags);
+    const first_chunk = record(shard.CasChunkSequenceEntry, plan.shard, 2 + 2 * term_count + 3);
+    try std.testing.expectEqual(constants.mdb_chunk_flag_global_dedup, first_chunk.flags);
 }

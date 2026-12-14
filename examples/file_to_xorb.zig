@@ -213,7 +213,7 @@ const XorbCreator = struct {
                 }
             }
 
-            if (local_offset > 0 and accumulated.items.len > 2 * xet.constants.MaxChunkSize) {
+            if (local_offset > 0 and accumulated.items.len > 2 * xet.constants.max_chunk_size) {
                 const remaining = accumulated.items.len - local_offset;
                 if (remaining > 0) {
                     std.mem.copyForwards(u8, accumulated.items[0..remaining], accumulated.items[local_offset..]);
@@ -337,7 +337,7 @@ pub fn main(init: std.process.Init) !void {
 
     var input_file: ?[]const u8 = null;
     var output_dir: []const u8 = ".";
-    var compression_type: xet.constants.CompressionType = .LZ4;
+    var compression_type: xet.constants.CompressionType = .lz4;
     var chunking_algorithm: xet.chunking.ChunkingAlgorithm = .gearhash;
     var verbose = false;
 

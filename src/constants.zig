@@ -3,17 +3,17 @@
 const std = @import("std");
 
 /// Minimum chunk size in bytes (8 KiB)
-pub const MinChunkSize: usize = 8192;
+pub const min_chunk_size: usize = 8192;
 
 /// Target chunk size in bytes (64 KiB)
-pub const TargetChunkSize: usize = 65536;
+pub const target_chunk_size: usize = 65536;
 
 /// Maximum chunk size in bytes (128 KiB)
-pub const MaxChunkSize: usize = 131072;
+pub const max_chunk_size: usize = 131072;
 
-pub const GearHashMask: u64 = 0xFFFF000000000000;
+pub const gear_hash_mask: u64 = 0xFFFF000000000000;
 
-pub const GearHashTable: [256]u64 = .{
+pub const gear_hash_table: [256]u64 = .{
     0xb088d3a9e840f559, 0x5652c7f739ed20d6, 0x45b28969898972ab, 0x6b0a89d5b68ec777,
     0x368f573e8b7a31b7, 0x1dc636dce936d94b, 0x207a4c4e5554d5b6, 0xa474b34628239acb,
     0x3b06a83e1ca3b912, 0x90e78d6c2f02baf7, 0xe1c92df7150d9a8a, 0x8e95053a1086d3ad,
@@ -81,59 +81,59 @@ pub const GearHashTable: [256]u64 = .{
 };
 
 /// BLAKE3 key for data/chunk hashes (leaf nodes)
-pub const DataKey: [32]u8 = .{
+pub const data_key: [32]u8 = .{
     102, 151, 245, 119, 91,  149, 80, 222, 49,  53,  203, 172, 165, 151, 24,  28,
     157, 228, 33,  16,  155, 235, 43, 88,  180, 208, 176, 75,  147, 173, 242, 41,
 };
 
 /// BLAKE3 key for internal node hashes
-pub const InternalNodeKey: [32]u8 = .{
+pub const internal_node_key: [32]u8 = .{
     1,  126, 197, 199, 165, 71,  41,  150, 253, 148, 102, 102, 180, 138, 2,   230,
     93, 221, 83,  111, 55,  199, 109, 210, 248, 99,  82,  230, 74,  83,  113, 63,
 };
 
 /// BLAKE3 key for file hashing (zero key)
-pub const FileHashKey: [32]u8 = @splat(0);
+pub const file_hash_key: [32]u8 = @splat(0);
 
 /// BLAKE3 key for verification hashes
-pub const VerificationKey: [32]u8 = .{
+pub const verification_key: [32]u8 = .{
     127, 24,  87, 214, 206, 86,  237, 102, 18, 127, 249, 19,  231, 165, 195, 243,
     164, 205, 38, 213, 181, 219, 73,  230, 65, 36,  152, 127, 40,  251, 148, 195,
 };
 
-pub const HashSize: usize = 32;
+pub const hash_size: usize = 32;
 
 /// Limit on the uncompressed chunk data in a xorb.
 /// The serialized xorb can be slightly larger.
-pub const MaxXorbSize: usize = 64 * 1024 * 1024;
+pub const max_xorb_size: usize = 64 * 1024 * 1024;
 
-pub const MaxXorbChunks: usize = 8 * 1024;
+pub const max_xorb_chunks: usize = 8 * 1024;
 
 /// Like xet-core, readers refuse chunks that claim a larger compressed size.
-pub const MaxCompressedChunkSize: usize = 2 * MaxChunkSize;
+pub const max_compressed_chunk_size: usize = 2 * max_chunk_size;
 
 /// Xorb chunk header size in bytes
-pub const XorbChunkHeaderSize: usize = 8;
+pub const xorb_chunk_header_size: usize = 8;
 
 /// Xorb format version
-pub const XorbVersion: u8 = 0;
+pub const xorb_version: u8 = 0;
 
 /// Compression type identifiers
 pub const CompressionType = enum(u8) {
     /// No compression
-    None = 0,
+    none = 0,
     /// Standard LZ4 compression
-    LZ4 = 1,
+    lz4 = 1,
     /// Byte grouping (groups of 4) followed by LZ4
-    ByteGrouping4LZ4 = 2,
+    byte_grouping_4_lz4 = 2,
     /// Full bitslice (bit-plane interleaving) followed by LZ4
-    FullBitsliceLZ4 = 3,
+    full_bitslice_lz4 = 3,
 
     const name_map = std.StaticStringMap(CompressionType).initComptime(.{
-        .{ "none", .None },
-        .{ "lz4", .LZ4 },
-        .{ "bg4", .ByteGrouping4LZ4 },
-        .{ "fbs", .FullBitsliceLZ4 },
+        .{ "none", .none },
+        .{ "lz4", .lz4 },
+        .{ "bg4", .byte_grouping_4_lz4 },
+        .{ "fbs", .full_bitslice_lz4 },
     });
 
     pub fn fromString(s: []const u8) ?CompressionType {
@@ -142,76 +142,76 @@ pub const CompressionType = enum(u8) {
 };
 
 /// MDB shard header size in bytes
-pub const MdbHeaderSize: usize = 48;
+pub const mdb_header_size: usize = 48;
 
 /// MDB shard footer size in bytes
-pub const MdbFooterSize: usize = 200;
+pub const mdb_footer_size: usize = 200;
 
 /// MDB shard header version
-pub const MdbHeaderVersion: u64 = 2;
+pub const mdb_header_version: u64 = 2;
 
 /// MDB shard footer version
-pub const MdbFooterVersion: u64 = 1;
+pub const mdb_footer_version: u64 = 1;
 
 /// Size of all MDB entry structures
-pub const MdbEntrySize: usize = 48;
+pub const mdb_entry_size: usize = 48;
 
-pub const MdbShardHeaderTag: [32]u8 = .{
+pub const mdb_shard_header_tag: [32]u8 = .{
     72,  70, 82,  101, 112, 111, 77, 101, 116, 97, 68,  97, 116, 97, 0, 85, 105, 103, 69, 106, 123,
     129, 87, 131, 165, 189, 217, 92, 205, 209, 74, 169,
 };
 
 /// The file's terms are followed by one verification entry each.
-pub const MdbFileFlagWithVerification: u32 = 1 << 31;
+pub const mdb_file_flag_with_verification: u32 = 1 << 31;
 
 /// The file block ends with a FileMetadataExt record.
-pub const MdbFileFlagWithMetadataExt: u32 = 1 << 30;
+pub const mdb_file_flag_with_metadata_ext: u32 = 1 << 30;
 
 /// The chunk can be looked up in the global deduplication index.
-pub const MdbChunkFlagGlobalDedup: u32 = 1 << 31;
+pub const mdb_chunk_flag_global_dedup: u32 = 1 << 31;
 
-pub const GlobalDedupModulus: u64 = 1024;
+pub const global_dedup_modulus: u64 = 1024;
 
 /// Bookend marker for section boundaries
-pub const MdbBookendMarker: [48]u8 = @as([32]u8, @splat(0xFF)) ++ @as([16]u8, @splat(0));
+pub const mdb_bookend_marker: [48]u8 = @as([32]u8, @splat(0xFF)) ++ @as([16]u8, @splat(0));
 
 test "chunking constants are valid" {
-    try std.testing.expect(MinChunkSize < TargetChunkSize);
-    try std.testing.expect(TargetChunkSize < MaxChunkSize);
-    try std.testing.expect(MinChunkSize == 8192);
-    try std.testing.expect(TargetChunkSize == 65536);
-    try std.testing.expect(MaxChunkSize == 131072);
+    try std.testing.expect(min_chunk_size < target_chunk_size);
+    try std.testing.expect(target_chunk_size < max_chunk_size);
+    try std.testing.expect(min_chunk_size == 8192);
+    try std.testing.expect(target_chunk_size == 65536);
+    try std.testing.expect(max_chunk_size == 131072);
 }
 
 test "gearhash table has correct size" {
-    try std.testing.expectEqual(256, GearHashTable.len);
+    try std.testing.expectEqual(256, gear_hash_table.len);
 }
 
 test "gearhash mask is correct" {
-    try std.testing.expectEqual(@as(u64, 0xFFFF000000000000), GearHashMask);
+    try std.testing.expectEqual(@as(u64, 0xFFFF000000000000), gear_hash_mask);
 }
 
 test "blake3 keys have correct size" {
-    try std.testing.expectEqual(32, DataKey.len);
-    try std.testing.expectEqual(32, InternalNodeKey.len);
-    try std.testing.expectEqual(32, FileHashKey.len);
-    try std.testing.expectEqual(32, VerificationKey.len);
+    try std.testing.expectEqual(32, data_key.len);
+    try std.testing.expectEqual(32, internal_node_key.len);
+    try std.testing.expectEqual(32, file_hash_key.len);
+    try std.testing.expectEqual(32, verification_key.len);
 }
 
 test "blake3 keys are distinct" {
-    try std.testing.expect(!std.mem.eql(u8, &DataKey, &InternalNodeKey));
+    try std.testing.expect(!std.mem.eql(u8, &data_key, &internal_node_key));
 }
 
 test "xorb constants are valid" {
-    try std.testing.expectEqual(64 * 1024 * 1024, MaxXorbSize);
-    try std.testing.expectEqual(8, XorbChunkHeaderSize);
-    try std.testing.expectEqual(0, XorbVersion);
+    try std.testing.expectEqual(64 * 1024 * 1024, max_xorb_size);
+    try std.testing.expectEqual(8, xorb_chunk_header_size);
+    try std.testing.expectEqual(0, xorb_version);
 }
 
 test "shard constants are valid" {
-    try std.testing.expectEqual(48, MdbHeaderSize);
-    try std.testing.expectEqual(200, MdbFooterSize);
-    try std.testing.expectEqual(2, MdbHeaderVersion);
-    try std.testing.expectEqual(1, MdbFooterVersion);
-    try std.testing.expectEqual(48, MdbEntrySize);
+    try std.testing.expectEqual(48, mdb_header_size);
+    try std.testing.expectEqual(200, mdb_footer_size);
+    try std.testing.expectEqual(2, mdb_header_version);
+    try std.testing.expectEqual(1, mdb_footer_version);
+    try std.testing.expectEqual(48, mdb_entry_size);
 }

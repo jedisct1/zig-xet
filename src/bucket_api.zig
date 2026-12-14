@@ -2,7 +2,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const http_proxy = @import("http_proxy.zig");
 
-pub const HF_ENDPOINT = "https://huggingface.co";
+pub const hf_endpoint = "https://huggingface.co";
 
 pub const BucketError = error{
     NotFound,
@@ -48,7 +48,7 @@ pub fn ensureBucket(
     const url = try std.fmt.allocPrint(
         allocator,
         "{s}/api/buckets/{s}/{s}",
-        .{ HF_ENDPOINT, bucket_id[0..slash_idx], bucket_id[slash_idx + 1 ..] },
+        .{ hf_endpoint, bucket_id[0..slash_idx], bucket_id[slash_idx + 1 ..] },
     );
     defer allocator.free(url);
 
@@ -94,7 +94,7 @@ pub fn getXetToken(
     const url = try std.fmt.allocPrint(
         allocator,
         "{s}/api/buckets/{s}/xet-{s}-token",
-        .{ HF_ENDPOINT, bucket_id, token_type },
+        .{ hf_endpoint, bucket_id, token_type },
     );
     defer allocator.free(url);
 
@@ -149,7 +149,7 @@ pub fn getFileMetadata(
     const url = try std.fmt.allocPrint(
         allocator,
         "{s}/buckets/{s}/resolve/{s}",
-        .{ HF_ENDPOINT, bucket_id, remote_path },
+        .{ hf_endpoint, bucket_id, remote_path },
     );
     defer allocator.free(url);
 
@@ -206,7 +206,7 @@ pub fn registerFile(
     const url = try std.fmt.allocPrint(
         allocator,
         "{s}/api/buckets/{s}/batch",
-        .{ HF_ENDPOINT, bucket_id },
+        .{ hf_endpoint, bucket_id },
     );
     defer allocator.free(url);
 
