@@ -199,7 +199,7 @@ test "end-to-end: chunk and hash small file" {
     defer allocator.free(data);
 
     for (data, 0..) |*byte, i| {
-        byte.* = @as(u8, @truncate(i));
+        byte.* = @truncate(i);
     }
 
     var chunk_boundaries = try chunking.chunkBuffer(allocator, data);
@@ -213,7 +213,7 @@ test "end-to-end: chunk and hash small file" {
         const len = boundary.size();
         const chunk_data = data[start..][0..len];
         const hash = hashing.computeDataHash(chunk_data);
-        try chunk_hashes.append(allocator, .{ .hash = hash, .size = @as(u64, @intCast(len)) });
+        try chunk_hashes.append(allocator, .{ .hash = hash, .size = len });
     }
 
     const merkle_root = try hashing.buildMerkleTree(allocator, chunk_hashes.items);
@@ -229,7 +229,7 @@ test "end-to-end: chunk and hash small file" {
         const len = boundary.size();
         const chunk_data = data[start..][0..len];
         const hash = hashing.computeDataHash(chunk_data);
-        try chunk_hashes2.append(allocator, .{ .hash = hash, .size = @as(u64, @intCast(len)) });
+        try chunk_hashes2.append(allocator, .{ .hash = hash, .size = len });
     }
 
     const merkle_root2 = try hashing.buildMerkleTree(allocator, chunk_hashes2.items);

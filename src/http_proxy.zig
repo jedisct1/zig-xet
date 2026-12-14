@@ -218,7 +218,7 @@ const Tunnel = struct {
             io,
             client_stream,
             tunnel.proxy_stream,
-            @as([]u8, &tunnel.to_proxy_buffer),
+            &tunnel.to_proxy_buffer,
         }) catch return;
         pump(io, tunnel.proxy_stream, client_stream, &tunnel.to_client_buffer);
         directions.await(io) catch unreachable;
