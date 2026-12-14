@@ -4,170 +4,129 @@
   <img src=".media/logo.jpg" />
 </p>
 
-A pure Zig implementation of the XET protocol for efficient file storage and retrieval through content-defined chunking and deduplication.
+A Zig library for XET, the storage protocol Hugging Face uses for models and datasets.
 
-## What is this?
+With it you can download files from the Hub, upload files to Hugging Face buckets, or just use the chunking, hashing and xorb/shard code on its own.
 
-XET is a protocol for handling large files by breaking them into chunks based on their content (not fixed sizes), compressing them, and storing them in a way that eliminates duplicates.
+It produces the same chunks, hashes and formats as xet-core, the official Rust client, so whatever you upload can be deduplicated against everybody else's data.
 
-It's particularly useful for managing large models and datasets, like those hosted on HuggingFace.
+You need Zig 0.16 or newer.
 
-This library implements the full XET protocol spec in Zig, including:
+## Adding it to your project
 
-- Content-defined chunking using Gearhash or UltraCDC algorithms (chunks are between 8KB-128KB)
-- LZ4 compression with byte grouping and bitslice optimizations
-- Merkle tree construction for efficient file verification
-- Xorb format for serializing chunked data
-- MDB shard format for metadata storage
-- CAS client for uploading and downloading files from HuggingFace
-- HuggingFace Bucket API support
-- High-level upload and download pipelines
-- Parallel chunk fetching using concurrent I/O
-
-The implementation has been cross-verified against the Rust reference implementation to ensure correctness.
-
-It can be compiled to WebAssembly, but runs at about 45% of the non-threaded native speed.
-
-## Quick start
-
-### Requirements
-
-- Zig 0.16 or newer
-- A HuggingFace token (for downloading models)
-
-### Build and test
-
-```bash
-# Build the project
-zig build
-
-# Run tests
-zig build test
-
-# Run the demo CLI
-zig build run
-
-# Run benchmarks
-zig build bench
+```sh
+zig fetch --save git+https://github.com/jedisct1/zig-xet
 ```
 
-### Downloading a model from HuggingFace
-
-The most common use case is downloading models efficiently:
-
-```bash
-# Set your HuggingFace token
-export HF_TOKEN="your_token_here"
-
-# Run the download example (sequential)
-zig build run-example-download
-
-# Run the parallel download example (faster for large files)
-zig build run-example-parallel
-```
-
-The parallel version uses concurrent I/O to fetch, decompress, and hash chunks simultaneously, providing significant performance improvements for large models.
-
-### Using as a library
-
-Add to your `build.zig.zon`:
+Then in your `build.zig`:
 
 ```zig
-.dependencies = .{
-    .xet = .{
-        .url = "https://github.com/jedisct1/zig-xet/archive/main.tar.gz",
-    },
-},
+const xet = b.dependency("xet", .{ .target = target, .optimize = optimize });
+exe.root_module.addImport("xet", xet.module("xet"));
 ```
 
-Then in your code:
+## Downloading a file from the Hub
+
+Everything that talks to the Hub needs a token.
+
+Grab one at https://huggingface.co/settings/tokens and put it in `HF_TOKEN`.
+
+When a function takes an optional `hf_token`, passing `null` makes it read that variable.
 
 ```zig
 const std = @import("std");
 const xet = @import("xet");
 
-// Chunk a file using content-defined chunking
-var chunks = try xet.chunking.chunkBuffer(allocator, data);
-defer chunks.deinit(allocator);
+pub fn main(init: std.process.Init) !void {
+    const allocator = init.gpa;
+    const io = init.io;
+    const environ = init.minimal.environ;
+    const repo = "unsloth/Llama-3.2-1B-Instruct";
 
-// Hash chunks with BLAKE3
-const hash = xet.hashing.computeDataHash(chunk_data);
+    const hash = try xet.model_download.getFileXetHash(allocator, io, environ, repo, "main", "tokenizer.json", null);
+    defer allocator.free(hash);
 
-// Build a Merkle tree for verification
-const merkle_root = try xet.hashing.buildMerkleTree(allocator, &nodes);
-
-// Download a model from HuggingFace
-const config = xet.model_download.DownloadConfig{
-    .repo_id = "org/model",
-    .file_hash_hex = "...",
-};
-try xet.model_download.downloadModelToFile(allocator, io, environ, config, "output.gguf");
-
-// Or download with parallel fetching (faster for large files)
-try xet.model_download.downloadModelToFileParallel(
-    allocator, io, environ, config, "output.gguf", false,
-);
-
-// Upload data to CAS
-var cas = try xet.cas_client.CasClient.init(allocator, io, environ, cas_url, token);
-defer cas.deinit();
-const result = try xet.upload.uploadData(allocator, &cas, data);
+    try xet.model_download.downloadModelToFileParallel(allocator, io, environ, .{
+        .repo_id = repo,
+        .file_hash_hex = hash,
+    }, "tokenizer.json", false);
+}
 ```
 
-### Going through a proxy
+`downloadModelToFile()` does the same thing one piece at a time, if you'd rather not hammer the network.
 
-The library honors the usual proxy environment variables: `https_proxy`, `http_proxy` and `all_proxy`, in lower or upper case.
+There are also `...ToWriter` variants if you want the data somewhere other than a file, and `downloadModel()` to get it in memory.
+
+To see what's in a repository, `listFiles()` returns every file with its path, size and XET hash.
+
+Files that aren't stored with XET (small text files, mostly) have a null hash and can't be fetched this way.
+
+For datasets or spaces, set `.repo_type` in the config.
+
+To show a progress bar, set `.progress` to a callback that receives the completed and total byte counts.
+
+## Uploading to a bucket
+
+```zig
+const hf_token = init.environ_map.get("HF_TOKEN") orelse return error.MissingToken;
+const bucket = "your-name/your-bucket";
+
+try xet.bucket_api.ensureBucket(allocator, io, environ, bucket, hf_token);
+
+var connection = try xet.bucket_api.getXetToken(allocator, io, environ, bucket, hf_token, "write");
+defer connection.deinit();
+
+var cas = try xet.cas_client.CasClient.init(allocator, io, environ, connection.cas_url, connection.access_token);
+defer cas.deinit();
+
+const result = try xet.upload.uploadData(allocator, &cas, data);
+try xet.bucket_api.registerFile(allocator, io, environ, bucket, hf_token, "models/data.bin", &result.file_hash_hex);
+```
+
+`uploadDataWithCompression()` lets you pick the compression.
+
+`.ByteGrouping4LZ4` usually does better than plain LZ4 on float weights.
+
+If you want to see what an upload would send without sending anything, `xet.upload.planUpload()` gives you the xorbs, the shard and the file hash.
+
+## Command-line examples
+
+The repository comes with small programs that double as usage examples:
 
 ```sh
-https_proxy=http://proxy.example.com:3128 zig build run-example-download -- org/model file.gguf
+# List the XET files of a repository, then download one, or all of them
+zig build run-example-download -- unsloth/Llama-3.2-1B-Instruct
+zig build run-example-parallel -- unsloth/Llama-3.2-1B-Instruct tokenizer.json
+zig build run-example-parallel -- unsloth/Llama-3.2-1B-Instruct all
 
-# With credentials
+# Upload a file to a bucket, optionally under another name and with BG4 compression
+zig build run-example-upload -- your-name/your-bucket model.safetensors -r models/model.safetensors -c bg4
+
+# Turn a local file into xorbs, without any network access
+zig build run-file-to-xorb -- model.safetensors
+```
+
+The upload example also has `-c fbs` and `-k ultracdc`.
+
+Those are experiments that aren't part of the protocol: other clients won't deduplicate against data chunked with UltraCDC, and servers built on xet-core refuse `fbs` xorbs.
+
+## Proxies
+
+The usual `https_proxy`, `http_proxy` and `all_proxy` variables are honored, in lower or upper case, and credentials in the proxy URL work too:
+
+```sh
 https_proxy=http://user:password@proxy.example.com:3128 zig build run-example-parallel -- org/model
 ```
 
-HTTPS traffic goes through the proxy with a CONNECT tunnel. TLS runs end to end with the target host, so the proxy never sees plaintext.
+HTTPS goes through a CONNECT tunnel, so the proxy never sees your traffic in clear.
 
-## How it works
+## WebAssembly
 
-The XET protocol processes files in several stages:
+The library builds for WASI too, minus the networking parts (downloads, uploads, the bucket API).
 
-1. Chunking: Files are split using a rolling hash algorithm. Instead of fixed-size chunks, boundaries are determined by content patterns, which means similar files share many identical chunks.
+Chunking, hashing, compression and the xorb and shard formats all work there.
 
-2. Hashing: Each chunk gets a BLAKE3 hash. A Merkle tree combines these hashes to create a single file identifier.
+## More
 
-3. Compression: Chunks are compressed with LZ4, optionally with byte grouping preprocessing for better ratios.
-
-4. Deduplication: Identical chunks (same hash) are stored only once, saving space when you have multiple similar files.
-
-5. Storage: Chunks are bundled into "xorbs" and metadata is stored in "MDB shards" for efficient retrieval.
-
-When downloading from HuggingFace, the library queries the CAS (content-addressable storage) API to find which chunks are needed, fetches them (optionally in parallel using concurrent I/O), decompresses, and reconstructs the original file.
-
-Uploading works in reverse: data is chunked, hashed, compressed into xorbs, and uploaded to CAS along with shard metadata.
-
-### Performance
-
-The parallel fetching implementation uses concurrent I/O to simultaneously:
-
-- Download chunks via HTTP
-- Decompress chunks
-- Compute BLAKE3 hashes
-
-This provides significant speedup for large models, especially with good network bandwidth.
-
-## Protocol compliance
-
-This implementation follows the official XET protocol specification exactly.
-
-All constants, algorithms, and formats match the reference Rust implementation byte-for-byte. The test suite includes cross-verification tests to ensure continued compatibility.
-
-## Getting a HuggingFace token
-
-1. Go to https://huggingface.co/settings/tokens
-2. Create a new token with "Read access to contents of all public gated repos you can access"
-3. Copy the token and set it as `HF_TOKEN` environment variable
-
-## Links
-
-- [XET Protocol Draft Specification](https://jedisct1.github.io/draft-denis-xet/draft-denis-xet.html)
-- [XET Protocol Documentation](https://huggingface.co/docs/xet/index)
+- [The XET protocol specification](https://jedisct1.github.io/draft-denis-xet/draft-denis-xet.html)
+- [Hugging Face's XET documentation](https://huggingface.co/docs/xet/index)
