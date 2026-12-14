@@ -294,7 +294,7 @@ pub const CasClient = struct {
 
         const url = try std.fmt.allocPrint(
             self.allocator,
-            "{s}/reconstructions/{s}",
+            "{s}/v1/reconstructions/{s}",
             .{ self.cas_url, hash_hex },
         );
         defer self.allocator.free(url);
@@ -336,18 +336,20 @@ pub const CasClient = struct {
         return parseReconstruction(self.allocator, body);
     }
 
-    /// Query chunk deduplication information
-    /// Returns shard data in binary format
+    /// Look up a chunk in the global deduplication index.
+    /// Returns a shard listing xorbs that contain it (see shard.ShardReader), or null if the server doesn't know the chunk.
+    ///
+    /// Only the first chunk of a file and chunks that pass hashing.isGlobalDedupEligible are worth asking about.
     pub fn queryChunkDedupe(
         self: *CasClient,
         chunk_hash: [32]u8,
-    ) ![]u8 {
+    ) !?[]u8 {
         const hash_hex = try hashToApiHex(chunk_hash, self.allocator);
         defer self.allocator.free(hash_hex);
 
         const url = try std.fmt.allocPrint(
             self.allocator,
-            "{s}/chunks/default-merkledb/{s}",
+            "{s}/v1/chunks/default/{s}",
             .{ self.cas_url, hash_hex },
         );
         defer self.allocator.free(url);
@@ -368,6 +370,7 @@ pub const CasClient = struct {
         try req.sendBodiless();
         var response = try req.receiveHead(&.{});
 
+        if (response.head.status == .not_found) return null;
         if (response.head.status != .ok) {
             return statusToError(response.head.status);
         }
@@ -390,7 +393,7 @@ pub const CasClient = struct {
 
         const url = try std.fmt.allocPrint(
             self.allocator,
-            "{s}/xorbs/default/{s}",
+            "{s}/v1/xorbs/default/{s}",
             .{ self.cas_url, hash_hex },
         );
         defer self.allocator.free(url);
@@ -437,49 +440,6 @@ pub const CasClient = struct {
         const was_inserted = parsed.value.object.get("was_inserted").?.bool;
 
         return XorbUploadResponse{ .was_inserted = was_inserted };
-    }
-
-    /// Fetch Xorb data from CAS
-    /// Returns the xorb binary data
-    pub fn fetchXorb(
-        self: *CasClient,
-        xorb_hash: [32]u8,
-    ) ![]u8 {
-        const hash_hex = try hashToApiHex(xorb_hash, self.allocator);
-        defer self.allocator.free(hash_hex);
-
-        const url = try std.fmt.allocPrint(
-            self.allocator,
-            "{s}/xorbs/default/{s}",
-            .{ self.cas_url, hash_hex },
-        );
-        defer self.allocator.free(url);
-
-        const auth_header = try self.makeAuthHeader();
-        defer self.allocator.free(auth_header);
-
-        const extra_headers = [_]std.http.Header{
-            .{ .name = "Authorization", .value = auth_header },
-        };
-
-        const uri = try std.Uri.parse(url);
-        var req = try self.http_client.request(.GET, uri, .{
-            .extra_headers = &extra_headers,
-        });
-        defer req.deinit();
-
-        try req.sendBodiless();
-        var response = try req.receiveHead(&.{});
-
-        if (response.head.status != .ok) {
-            return statusToError(response.head.status);
-        }
-
-        var reader = response.reader(&.{});
-        // Use 80 MB limit to allow for protocol overhead while still protecting against excessive memory usage
-        // The protocol specifies 64 MiB max for Xorb content, but we need headroom for HTTP headers/overhead
-        const xorb_data = try reader.allocRemaining(self.allocator, .limited(80 * 1024 * 1024));
-        return xorb_data;
     }
 
     /// Fetch Xorb data from a URL (with optional byte range)
@@ -534,7 +494,7 @@ pub const CasClient = struct {
     ) !ShardUploadResponse {
         const url = try std.fmt.allocPrint(
             self.allocator,
-            "{s}/shards",
+            "{s}/v1/shards",
             .{self.cas_url},
         );
         defer self.allocator.free(url);
