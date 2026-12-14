@@ -233,14 +233,16 @@ pub fn getFileXetHash(
         .{ .name = "Authorization", .value = auth_header },
     };
 
+    // The hash comes with the redirect to the CDN, so don't follow it.
     const uri = try std.Uri.parse(resolve_url);
     var req = try http_client.request(.HEAD, uri, .{
         .extra_headers = &extra_headers,
+        .redirect_behavior = .unhandled,
     });
     defer req.deinit();
 
     try req.sendBodiless();
-    var response = try req.receiveHead(&.{ .max_redirects = 0 });
+    var response = try req.receiveHead(&.{});
 
     var header_it = response.head.iterateHeaders();
     while (header_it.next()) |header| {
