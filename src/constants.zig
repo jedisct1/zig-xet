@@ -155,6 +155,17 @@ pub const MdbShardHeaderTag: [32]u8 = .{
     129, 87, 131, 165, 189, 217, 92, 205, 209, 74, 169,
 };
 
+/// The file's terms are followed by one verification entry each.
+pub const MdbFileFlagWithVerification: u32 = 1 << 31;
+
+/// The file block ends with a FileMetadataExt record.
+pub const MdbFileFlagWithMetadataExt: u32 = 1 << 30;
+
+/// The chunk can be looked up in the global deduplication index.
+pub const MdbChunkFlagGlobalDedup: u32 = 1 << 31;
+
+pub const GlobalDedupModulus: u64 = 1024;
+
 /// Bookend marker for section boundaries
 pub const MdbBookendMarker: [48]u8 = @as([32]u8, @splat(0xFF)) ++ @as([16]u8, @splat(0));
 

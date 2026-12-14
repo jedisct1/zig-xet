@@ -1,6 +1,11 @@
-//! MDB Shard Format: All entries 48 bytes, little-endian
+//! MDB shards: a header, then sections of 48-byte little-endian records.
+//!
+//! Stored shards have a file info section, a CAS info section, optional lookup tables and a 200-byte footer.
+//!
+//! Uploaded shards stop after the CAS info section, and their header says the footer size is 0.
 
 const std = @import("std");
+const assert = std.debug.assert;
 const constants = @import("constants.zig");
 const hashing = @import("hashing.zig");
 
@@ -10,9 +15,7 @@ pub const ShardHeader = extern struct {
     footer_size: u64,
 
     comptime {
-        if (@sizeOf(ShardHeader) != constants.MdbHeaderSize) {
-            @compileError("ShardHeader size mismatch");
-        }
+        assert(@sizeOf(ShardHeader) == constants.MdbHeaderSize);
     }
 
     pub fn init() ShardHeader {
@@ -28,31 +31,29 @@ pub const ShardFooter = extern struct {
     version: u64,
     file_info_offset: u64,
     cas_info_offset: u64,
-    reserved1: [48]u8,
+    /// Lookup tables are optional.
+    /// An omitted table has no entries, and its offset is where it would have started.
+    file_lookup_offset: u64,
+    file_lookup_num_entries: u64,
+    cas_lookup_offset: u64,
+    cas_lookup_num_entries: u64,
+    chunk_lookup_offset: u64,
+    chunk_lookup_num_entries: u64,
     chunk_hash_key: [32]u8,
     creation_timestamp: u64,
     key_expiry: u64,
-    reserved2: [72]u8,
+    buffer: [48]u8,
+    stored_bytes_on_disk: u64,
+    materialized_bytes: u64,
+    stored_bytes: u64,
     footer_offset: u64,
 
     comptime {
-        if (@sizeOf(ShardFooter) != constants.MdbFooterSize) {
-            @compileError("ShardFooter size mismatch");
-        }
+        assert(@sizeOf(ShardFooter) == constants.MdbFooterSize);
     }
 
     pub fn init() ShardFooter {
-        return .{
-            .version = constants.MdbFooterVersion,
-            .file_info_offset = 0,
-            .cas_info_offset = 0,
-            .reserved1 = @splat(0),
-            .chunk_hash_key = @splat(0),
-            .creation_timestamp = 0,
-            .key_expiry = 0,
-            .reserved2 = @splat(0),
-            .footer_offset = 0,
-        };
+        return std.mem.zeroInit(ShardFooter, .{ .version = constants.MdbFooterVersion });
     }
 
     /// Check if this shard has keyed hash protected chunk hashes.
@@ -70,109 +71,98 @@ pub const ShardFooter = extern struct {
 };
 
 pub const FileDataSequenceHeader = extern struct {
-    /// File hash (32 bytes)
     file_hash: [32]u8,
-    /// File flags (4 bytes)
+    /// See constants.MdbFileFlagWithVerification and constants.MdbFileFlagWithMetadataExt.
     file_flags: u32,
-    /// Number of entries
     entry_count: u32,
-    /// Reserved (8 bytes)
     reserved: [8]u8,
 
     comptime {
-        if (@sizeOf(FileDataSequenceHeader) != constants.MdbEntrySize) {
-            @compileError("FileDataSequenceHeader size mismatch");
-        }
+        assert(@sizeOf(FileDataSequenceHeader) == constants.MdbEntrySize);
     }
 };
 
 pub const FileDataSequenceEntry = extern struct {
-    /// Xorb hash (32 bytes)
     xorb_hash: [32]u8,
-    /// CAS flags (4 bytes)
     cas_flags: u32,
-    /// Unpacked segment size (4 bytes)
     unpacked_segment_size: u32,
-    /// Chunk index start (4 bytes)
     chunk_index_start: u32,
-    /// Chunk index end (4 bytes, exclusive)
+    /// Exclusive.
     chunk_index_end: u32,
 
     comptime {
-        if (@sizeOf(FileDataSequenceEntry) != constants.MdbEntrySize) {
-            @compileError("FileDataSequenceEntry size mismatch");
-        }
+        assert(@sizeOf(FileDataSequenceEntry) == constants.MdbEntrySize);
     }
 };
 
 pub const FileVerificationEntry = extern struct {
-    /// Range hash for verification (32 bytes)
+    /// See computeVerificationHash.
     range_hash: [32]u8,
-    /// Reserved (16 bytes)
     reserved: [16]u8,
 
     comptime {
-        if (@sizeOf(FileVerificationEntry) != constants.MdbEntrySize) {
-            @compileError("FileVerificationEntry size mismatch");
-        }
+        assert(@sizeOf(FileVerificationEntry) == constants.MdbEntrySize);
     }
 };
 
 pub const FileMetadataExt = extern struct {
-    /// SHA256 hash (32 bytes)
+    /// SHA-256 of the file, in the byte order of hashing.sha256DigestToHash.
     sha256_hash: [32]u8,
-    /// Reserved (16 bytes)
     reserved: [16]u8,
 
     comptime {
-        if (@sizeOf(FileMetadataExt) != constants.MdbEntrySize) {
-            @compileError("FileMetadataExt size mismatch");
-        }
+        assert(@sizeOf(FileMetadataExt) == constants.MdbEntrySize);
     }
 };
 
 pub const CASChunkSequenceHeader = extern struct {
-    /// Xorb hash (32 bytes)
     xorb_hash: [32]u8,
-    /// CAS flags (4 bytes)
     cas_flags: u32,
-    /// Entry count (4 bytes)
     entry_count: u32,
-    /// Total raw bytes in xorb (4 bytes)
     total_raw_bytes: u32,
-    /// Serialized xorb size (4 bytes)
+    /// 0 when unknown.
     serialized_xorb_size: u32,
 
     comptime {
-        if (@sizeOf(CASChunkSequenceHeader) != constants.MdbEntrySize) {
-            @compileError("CASChunkSequenceHeader size mismatch");
-        }
+        assert(@sizeOf(CASChunkSequenceHeader) == constants.MdbEntrySize);
     }
 };
 
 pub const CASChunkSequenceEntry = extern struct {
-    /// Chunk hash (32 bytes)
     chunk_hash: [32]u8,
-    /// Byte range start position (4 bytes)
     byte_range_start: u32,
-    /// Unpacked segment size (4 bytes)
     unpacked_segment_size: u32,
-    /// Reserved (8 bytes)
-    reserved: [8]u8,
+    /// See constants.MdbChunkFlagGlobalDedup.
+    flags: u32,
+    reserved: u32,
 
     comptime {
-        if (@sizeOf(CASChunkSequenceEntry) != constants.MdbEntrySize) {
-            @compileError("CASChunkSequenceEntry size mismatch");
-        }
+        assert(@sizeOf(CASChunkSequenceEntry) == constants.MdbEntrySize);
     }
 };
 
 pub const ChunkLocation = struct {
     hash: [32]u8,
     xorb_hash: [32]u8,
+    /// Position of the chunk in its xorb, as used by reconstruction terms.
+    chunk_index: u32,
     byte_offset: u32,
     size: u32,
 };
+
+/// One file to record in a shard.
+pub const FileInfo = struct {
+    file_hash: hashing.Hash,
+    entries: []const FileDataSequenceEntry,
+    /// One hash per entry (see computeVerificationHash), or null to leave verification out.
+    /// All files in a shard have to make the same choice.
+    verification: ?[]const hashing.Hash = null,
+    sha256: ?[32]u8 = null,
+};
+
+fn isBookendHash(hash: *const [32]u8) bool {
+    return std.mem.allEqual(u8, hash, 0xFF);
+}
 
 pub const ShardBuilder = struct {
     allocator: std.mem.Allocator,
@@ -180,6 +170,8 @@ pub const ShardBuilder = struct {
     footer: ShardFooter,
     file_info: std.ArrayList(u8),
     cas_info: std.ArrayList(u8),
+    /// Decided by the first file, and enforced for the next ones.
+    with_verification: ?bool,
 
     pub fn init(allocator: std.mem.Allocator) ShardBuilder {
         return .{
@@ -188,6 +180,7 @@ pub const ShardBuilder = struct {
             .footer = ShardFooter.init(),
             .file_info = .empty,
             .cas_info = .empty,
+            .with_verification = null,
         };
     }
 
@@ -196,52 +189,49 @@ pub const ShardBuilder = struct {
         self.cas_info.deinit(self.allocator);
     }
 
-    pub fn addFileInfo(
-        self: *ShardBuilder,
-        file_hash: hashing.Hash,
-        entries: []const FileDataSequenceEntry,
-    ) !void {
-        try self.addFileInfoEx(file_hash, entries, 0, null);
-    }
+    pub fn addFile(self: *ShardBuilder, info: FileInfo) !void {
+        const with_verification = info.verification != null;
+        if (self.with_verification) |shard_wide| {
+            if (shard_wide != with_verification) return error.InconsistentVerification;
+        }
+        if (info.verification) |verification| {
+            if (verification.len != info.entries.len) return error.VerificationCountMismatch;
+        }
 
-    pub fn addFileInfoWithVerification(
-        self: *ShardBuilder,
-        file_hash: hashing.Hash,
-        entries: []const FileDataSequenceEntry,
-        chunk_hashes: []const hashing.Hash,
-    ) !void {
-        const range_hash = computeVerificationHash(chunk_hashes);
-        try self.addFileInfoEx(file_hash, entries, 0x80000000, &range_hash);
-    }
+        var file_flags: u32 = 0;
+        if (with_verification) file_flags |= constants.MdbFileFlagWithVerification;
+        if (info.sha256 != null) file_flags |= constants.MdbFileFlagWithMetadataExt;
 
-    fn addFileInfoEx(
-        self: *ShardBuilder,
-        file_hash: hashing.Hash,
-        entries: []const FileDataSequenceEntry,
-        file_flags: u32,
-        verification_hash: ?*const hashing.Hash,
-    ) !void {
         const header = FileDataSequenceHeader{
-            .file_hash = file_hash,
+            .file_hash = info.file_hash,
             .file_flags = file_flags,
-            .entry_count = @intCast(entries.len),
+            .entry_count = std.math.cast(u32, info.entries.len) orelse return error.TooManyEntries,
             .reserved = @splat(0),
         };
         try self.file_info.appendSlice(self.allocator, std.mem.asBytes(&header));
+        try self.file_info.appendSlice(self.allocator, std.mem.sliceAsBytes(info.entries));
 
-        for (entries) |entry| {
-            try self.file_info.appendSlice(self.allocator, std.mem.asBytes(&entry));
+        if (info.verification) |verification| {
+            for (verification) |range_hash| {
+                const entry = FileVerificationEntry{ .range_hash = range_hash, .reserved = @splat(0) };
+                try self.file_info.appendSlice(self.allocator, std.mem.asBytes(&entry));
+            }
         }
 
-        if (verification_hash) |vh| {
-            const verification = FileVerificationEntry{
-                .range_hash = vh.*,
+        if (info.sha256) |digest| {
+            const metadata = FileMetadataExt{
+                .sha256_hash = hashing.sha256DigestToHash(digest),
                 .reserved = @splat(0),
             };
-            try self.file_info.appendSlice(self.allocator, std.mem.asBytes(&verification));
+            try self.file_info.appendSlice(self.allocator, std.mem.asBytes(&metadata));
         }
+
+        self.with_verification = with_verification;
+        for (info.entries) |entry| self.footer.materialized_bytes += entry.unpacked_segment_size;
     }
 
+    /// `serialized_size` can be 0 when unknown.
+    /// That's the case for uploads, since the server adds a footer to the xorb.
     pub fn addCASInfo(
         self: *ShardBuilder,
         xorb_hash: hashing.Hash,
@@ -252,15 +242,15 @@ pub const ShardBuilder = struct {
         const header = CASChunkSequenceHeader{
             .xorb_hash = xorb_hash,
             .cas_flags = 0,
-            .entry_count = @intCast(entries.len),
+            .entry_count = std.math.cast(u32, entries.len) orelse return error.TooManyEntries,
             .total_raw_bytes = total_raw_bytes,
             .serialized_xorb_size = serialized_size,
         };
         try self.cas_info.appendSlice(self.allocator, std.mem.asBytes(&header));
+        try self.cas_info.appendSlice(self.allocator, std.mem.sliceAsBytes(entries));
 
-        for (entries) |entry| {
-            try self.cas_info.appendSlice(self.allocator, std.mem.asBytes(&entry));
-        }
+        self.footer.stored_bytes += total_raw_bytes;
+        self.footer.stored_bytes_on_disk += serialized_size;
     }
 
     /// Set the key for chunk hash protection.
@@ -279,12 +269,7 @@ pub const ShardBuilder = struct {
         self.footer.key_expiry = expiry;
     }
 
-    pub fn serialize(self: *ShardBuilder) ![]u8 {
-        var buffer: std.ArrayList(u8) = .empty;
-        errdefer buffer.deinit(self.allocator);
-
-        try buffer.appendSlice(self.allocator, std.mem.asBytes(&self.header));
-
+    fn appendSections(self: *ShardBuilder, buffer: *std.ArrayList(u8)) !void {
         self.footer.file_info_offset = buffer.items.len;
         try buffer.appendSlice(self.allocator, self.file_info.items);
         try buffer.appendSlice(self.allocator, &constants.MdbBookendMarker);
@@ -292,14 +277,47 @@ pub const ShardBuilder = struct {
         self.footer.cas_info_offset = buffer.items.len;
         try buffer.appendSlice(self.allocator, self.cas_info.items);
         try buffer.appendSlice(self.allocator, &constants.MdbBookendMarker);
+    }
 
-        self.footer.footer_offset = buffer.items.len;
+    /// Serialize the shard as it is stored, with a footer but no lookup tables.
+    pub fn serialize(self: *ShardBuilder) ![]u8 {
+        var buffer: std.ArrayList(u8) = .empty;
+        errdefer buffer.deinit(self.allocator);
+
+        var header = self.header;
+        header.footer_size = constants.MdbFooterSize;
+        try buffer.appendSlice(self.allocator, std.mem.asBytes(&header));
+        try self.appendSections(&buffer);
+
+        const footer_offset = buffer.items.len;
+        self.footer.file_lookup_offset = footer_offset;
+        self.footer.cas_lookup_offset = footer_offset;
+        self.footer.chunk_lookup_offset = footer_offset;
+        self.footer.file_lookup_num_entries = 0;
+        self.footer.cas_lookup_num_entries = 0;
+        self.footer.chunk_lookup_num_entries = 0;
+        self.footer.footer_offset = footer_offset;
         try buffer.appendSlice(self.allocator, std.mem.asBytes(&self.footer));
+
+        return buffer.toOwnedSlice(self.allocator);
+    }
+
+    /// Serialize the shard the way it is uploaded, without lookup tables or footer.
+    pub fn serializeForUpload(self: *ShardBuilder) ![]u8 {
+        var buffer: std.ArrayList(u8) = .empty;
+        errdefer buffer.deinit(self.allocator);
+
+        var header = self.header;
+        header.footer_size = 0;
+        try buffer.appendSlice(self.allocator, std.mem.asBytes(&header));
+        try self.appendSections(&buffer);
 
         return buffer.toOwnedSlice(self.allocator);
     }
 };
 
+/// Reader for stored shards, such as those returned by the global deduplication API.
+/// Shards without a footer are refused, since it holds the section offsets and the chunk hash key.
 pub const ShardReader = struct {
     allocator: std.mem.Allocator,
     data: []const u8,
@@ -310,13 +328,25 @@ pub const ShardReader = struct {
         if (data.len < constants.MdbHeaderSize) return error.TruncatedShard;
 
         const header = std.mem.bytesToValue(ShardHeader, data[0..constants.MdbHeaderSize]);
+        if (!std.mem.eql(u8, &header.magic_tag, &constants.MdbShardHeaderTag)) return error.NotAShard;
         if (header.version != constants.MdbHeaderVersion) return error.UnsupportedVersion;
+        if (header.footer_size == 0) return error.ShardHasNoFooter;
+        if (header.footer_size != constants.MdbFooterSize) return error.CorruptShard;
 
-        if (data.len < constants.MdbFooterSize) return error.TruncatedShard;
+        if (data.len < constants.MdbHeaderSize + constants.MdbFooterSize) return error.TruncatedShard;
 
         const footer_offset = data.len - constants.MdbFooterSize;
         const footer = std.mem.bytesToValue(ShardFooter, data[footer_offset..][0..constants.MdbFooterSize]);
         if (footer.version != constants.MdbFooterVersion) return error.UnsupportedFooterVersion;
+
+        if (footer.footer_offset != footer_offset or
+            footer.file_info_offset < constants.MdbHeaderSize or
+            footer.file_info_offset > footer.cas_info_offset or
+            footer.cas_info_offset > footer.file_lookup_offset or
+            footer.file_lookup_offset > footer_offset)
+        {
+            return error.CorruptShard;
+        }
 
         return .{
             .allocator = allocator,
@@ -326,45 +356,42 @@ pub const ShardReader = struct {
         };
     }
 
-    pub fn getFileInfoSection(self: *ShardReader) []const u8 {
-        const start = self.footer.file_info_offset;
-        const end = self.footer.cas_info_offset;
+    pub fn getFileInfoSection(self: *const ShardReader) []const u8 {
+        const start: usize = @intCast(self.footer.file_info_offset);
+        const end: usize = @intCast(self.footer.cas_info_offset);
         return self.data[start..end];
     }
 
-    pub fn getCASInfoSection(self: *ShardReader) []const u8 {
-        const start = self.footer.cas_info_offset;
-        const end = self.footer.footer_offset;
+    /// The CAS info section runs up to the lookup tables, or to the footer if there are none.
+    pub fn getCASInfoSection(self: *const ShardReader) []const u8 {
+        const start: usize = @intCast(self.footer.cas_info_offset);
+        const end: usize = @intCast(self.footer.file_lookup_offset);
         return self.data[start..end];
     }
 
-    pub fn parseCASInfo(self: *ShardReader) !std.ArrayList(ChunkLocation) {
+    pub fn parseCASInfo(self: *const ShardReader) !std.ArrayList(ChunkLocation) {
         var locations: std.ArrayList(ChunkLocation) = .empty;
         errdefer locations.deinit(self.allocator);
 
         const cas_section = self.getCASInfoSection();
-        if (cas_section.len == 0) return locations;
-
         var offset: usize = 0;
 
-        while (offset + constants.MdbEntrySize <= cas_section.len) {
-            if (offset + constants.MdbBookendMarker.len <= cas_section.len and
-                std.mem.eql(u8, cas_section[offset..][0..constants.MdbBookendMarker.len], &constants.MdbBookendMarker))
-            {
-                break;
-            }
-
+        while (true) {
+            if (cas_section.len - offset < constants.MdbEntrySize) return error.TruncatedShard;
             const header = std.mem.bytesToValue(CASChunkSequenceHeader, cas_section[offset..][0..constants.MdbEntrySize]);
+            if (isBookendHash(&header.xorb_hash)) break;
             offset += constants.MdbEntrySize;
 
-            var i: u32 = 0;
-            while (i < header.entry_count and offset + constants.MdbEntrySize <= cas_section.len) : (i += 1) {
+            if (header.entry_count > (cas_section.len - offset) / constants.MdbEntrySize) return error.TruncatedShard;
+
+            for (0..header.entry_count) |i| {
                 const entry = std.mem.bytesToValue(CASChunkSequenceEntry, cas_section[offset..][0..constants.MdbEntrySize]);
                 offset += constants.MdbEntrySize;
 
                 try locations.append(self.allocator, .{
                     .hash = entry.chunk_hash,
                     .xorb_hash = header.xorb_hash,
+                    .chunk_index = @intCast(i),
                     .byte_offset = entry.byte_range_start,
                     .size = entry.unpacked_segment_size,
                 });
@@ -393,7 +420,7 @@ pub const ShardReader = struct {
 
     /// Find a chunk location by its hash (handles keyed shards automatically).
     /// For keyed shards, the input hash should be the original (unkeyed) hash.
-    pub fn findChunkLocation(self: *ShardReader, chunk_hash: hashing.Hash) !?ChunkLocation {
+    pub fn findChunkLocation(self: *const ShardReader, chunk_hash: hashing.Hash) !?ChunkLocation {
         const keyed_hash = self.keyedChunkHash(chunk_hash);
         var locations = try self.parseCASInfo();
         defer locations.deinit(self.allocator);
@@ -406,13 +433,13 @@ pub const ShardReader = struct {
         return null;
     }
 
-    /// Get the key expiry timestamp (seconds since epoch).
-    /// Returns null if no expiry is set (value is 0).
+    /// Get the key expiry timestamp (seconds since epoch), or null if the key doesn't expire.
     pub fn getKeyExpiry(self: *const ShardReader) ?u64 {
-        if (self.footer.key_expiry == 0) {
+        const expiry = self.footer.key_expiry;
+        if (expiry == 0 or expiry == std.math.maxInt(u64)) {
             return null;
         }
-        return self.footer.key_expiry;
+        return expiry;
     }
 
     /// Get the creation timestamp (seconds since epoch).
@@ -429,161 +456,14 @@ pub fn computeVerificationHash(chunk_hashes: []const hashing.Hash) hashing.Hash 
     return hashing.computeVerificationHash(std.mem.sliceAsBytes(chunk_hashes));
 }
 
-test "shard header size" {
-    try std.testing.expectEqual(48, @sizeOf(ShardHeader));
-}
-
-test "shard footer size" {
-    try std.testing.expectEqual(200, @sizeOf(ShardFooter));
-}
-
-test "all entry structures are 48 bytes" {
-    try std.testing.expectEqual(48, @sizeOf(FileDataSequenceHeader));
-    try std.testing.expectEqual(48, @sizeOf(FileDataSequenceEntry));
-    try std.testing.expectEqual(48, @sizeOf(FileVerificationEntry));
-    try std.testing.expectEqual(48, @sizeOf(FileMetadataExt));
-    try std.testing.expectEqual(48, @sizeOf(CASChunkSequenceHeader));
-    try std.testing.expectEqual(48, @sizeOf(CASChunkSequenceEntry));
-}
-
-test "shard builder initialization" {
-    const allocator = std.testing.allocator;
-    var builder = ShardBuilder.init(allocator);
-    defer builder.deinit();
-
-    try std.testing.expectEqual(constants.MdbHeaderVersion, builder.header.version);
-    try std.testing.expectEqual(constants.MdbFooterVersion, builder.footer.version);
-}
-
-test "shard serialization and deserialization" {
-    const allocator = std.testing.allocator;
-    var builder = ShardBuilder.init(allocator);
-    defer builder.deinit();
-
-    const file_hash = hashing.computeDataHash("test file");
-    const entries = [_]FileDataSequenceEntry{
-        .{
-            .xorb_hash = hashing.computeDataHash("xorb1"),
-            .cas_flags = 0,
-            .unpacked_segment_size = 1000,
-            .chunk_index_start = 0,
-            .chunk_index_end = 5,
-        },
-    };
-
-    try builder.addFileInfo(file_hash, &entries);
-
-    const cas_entries = [_]CASChunkSequenceEntry{
-        .{
-            .chunk_hash = hashing.computeDataHash("chunk1"),
-            .byte_range_start = 0,
-            .unpacked_segment_size = 200,
-            .reserved = @splat(0),
-        },
-    };
-
-    try builder.addCASInfo(hashing.computeDataHash("xorb1"), &cas_entries, 1000, 500);
-
-    const serialized = try builder.serialize();
-    defer allocator.free(serialized);
-
-    var reader = try ShardReader.init(allocator, serialized);
-
-    try std.testing.expectEqual(constants.MdbHeaderVersion, reader.header.version);
-    try std.testing.expectEqual(constants.MdbFooterVersion, reader.footer.version);
-
-    const file_info_section = reader.getFileInfoSection();
-    try std.testing.expect(file_info_section.len > 0);
-
-    const cas_info_section = reader.getCASInfoSection();
-    try std.testing.expect(cas_info_section.len > 0);
-}
-
-test "shard parseCASInfo extracts chunk locations" {
-    const allocator = std.testing.allocator;
-    var builder = ShardBuilder.init(allocator);
-    defer builder.deinit();
-
-    const xorb_hash = hashing.computeDataHash("test_xorb");
-    const chunk1_hash = hashing.computeDataHash("chunk1");
-    const chunk2_hash = hashing.computeDataHash("chunk2");
-    const chunk3_hash = hashing.computeDataHash("chunk3");
-
-    const cas_entries = [_]CASChunkSequenceEntry{
-        .{
-            .chunk_hash = chunk1_hash,
-            .byte_range_start = 0,
-            .unpacked_segment_size = 8192,
-            .reserved = @splat(0),
-        },
-        .{
-            .chunk_hash = chunk2_hash,
-            .byte_range_start = 8192,
-            .unpacked_segment_size = 16384,
-            .reserved = @splat(0),
-        },
-        .{
-            .chunk_hash = chunk3_hash,
-            .byte_range_start = 24576,
-            .unpacked_segment_size = 4096,
-            .reserved = @splat(0),
-        },
-    };
-
-    try builder.addCASInfo(xorb_hash, &cas_entries, 28672, 15000);
-
-    const serialized = try builder.serialize();
-    defer allocator.free(serialized);
-
-    var reader = try ShardReader.init(allocator, serialized);
-    var locations = try reader.parseCASInfo();
-    defer locations.deinit(allocator);
-
-    try std.testing.expectEqual(@as(usize, 3), locations.items.len);
-    try std.testing.expectEqualSlices(u8, &chunk1_hash, &locations.items[0].hash);
-    try std.testing.expectEqualSlices(u8, &xorb_hash, &locations.items[0].xorb_hash);
-    try std.testing.expectEqual(@as(u32, 0), locations.items[0].byte_offset);
-    try std.testing.expectEqual(@as(u32, 8192), locations.items[0].size);
-    try std.testing.expectEqualSlices(u8, &chunk2_hash, &locations.items[1].hash);
-    try std.testing.expectEqualSlices(u8, &xorb_hash, &locations.items[1].xorb_hash);
-    try std.testing.expectEqual(@as(u32, 8192), locations.items[1].byte_offset);
-    try std.testing.expectEqual(@as(u32, 16384), locations.items[1].size);
-    try std.testing.expectEqualSlices(u8, &chunk3_hash, &locations.items[2].hash);
-    try std.testing.expectEqualSlices(u8, &xorb_hash, &locations.items[2].xorb_hash);
-    try std.testing.expectEqual(@as(u32, 24576), locations.items[2].byte_offset);
-    try std.testing.expectEqual(@as(u32, 4096), locations.items[2].size);
-}
-
-test "shard footer isKeyed returns false for zero key" {
+test "shard footer reports whether chunk hashes are keyed" {
     var footer = ShardFooter.init();
     try std.testing.expect(!footer.isKeyed());
-    try std.testing.expectEqual(@as(?[32]u8, null), footer.getChunkHashKey());
-}
+    try std.testing.expectEqual(null, footer.getChunkHashKey());
 
-test "shard footer isKeyed returns true for non-zero key" {
-    var footer = ShardFooter.init();
     footer.chunk_hash_key[0] = 42;
-
     try std.testing.expect(footer.isKeyed());
-
-    const key = footer.getChunkHashKey();
-    try std.testing.expect(key != null);
-    try std.testing.expectEqual(@as(u8, 42), key.?[0]);
-}
-
-test "shard builder setChunkHashKey sets the key" {
-    const allocator = std.testing.allocator;
-    var builder = ShardBuilder.init(allocator);
-    defer builder.deinit();
-
-    var chunk_hash_key: [32]u8 = @splat(0);
-    chunk_hash_key[0] = 123;
-    chunk_hash_key[31] = 45;
-
-    builder.setChunkHashKey(chunk_hash_key);
-
-    try std.testing.expectEqual(@as(u8, 123), builder.footer.chunk_hash_key[0]);
-    try std.testing.expectEqual(@as(u8, 45), builder.footer.chunk_hash_key[31]);
+    try std.testing.expectEqual(42, footer.getChunkHashKey().?[0]);
 }
 
 test "keyed shard stores and retrieves chunk hash key" {
@@ -605,49 +485,29 @@ test "keyed shard stores and retrieves chunk hash key" {
     var reader = try ShardReader.init(allocator, serialized);
 
     try std.testing.expect(reader.isKeyed());
-    const retrieved_key = reader.getChunkHashKey();
-    try std.testing.expect(retrieved_key != null);
-    try std.testing.expectEqualSlices(u8, &chunk_hash_key, &retrieved_key.?);
-
-    try std.testing.expectEqual(@as(?u64, 1700000000), reader.getCreationTimestamp());
-    try std.testing.expectEqual(@as(?u64, 1700086400), reader.getKeyExpiry());
+    try std.testing.expectEqualSlices(u8, &chunk_hash_key, &reader.getChunkHashKey().?);
+    try std.testing.expectEqual(1700000000, reader.getCreationTimestamp());
+    try std.testing.expectEqual(1700086400, reader.getKeyExpiry());
 }
 
-test "keyed shard keyedChunkHash transforms hash" {
+test "keyedChunkHash only changes hashes in keyed shards" {
     const allocator = std.testing.allocator;
+    const chunk_hash = hashing.computeDataHash("test chunk");
+
     var builder = ShardBuilder.init(allocator);
     defer builder.deinit();
+    const unkeyed = try builder.serialize();
+    defer allocator.free(unkeyed);
+    try std.testing.expectEqualSlices(u8, &chunk_hash, &(try ShardReader.init(allocator, unkeyed)).keyedChunkHash(chunk_hash));
 
-    var chunk_hash_key: [32]u8 = @splat(0);
-    chunk_hash_key[0] = 99;
-    builder.setChunkHashKey(chunk_hash_key);
-
-    const serialized = try builder.serialize();
-    defer allocator.free(serialized);
-
-    var reader = try ShardReader.init(allocator, serialized);
-
-    const original_hash = hashing.computeDataHash("test chunk");
-    const keyed_hash = reader.keyedChunkHash(original_hash);
-
-    try std.testing.expect(!std.mem.eql(u8, &original_hash, &keyed_hash));
-    const expected_keyed = hashing.keyedChunkHash(original_hash, chunk_hash_key);
-    try std.testing.expectEqualSlices(u8, &expected_keyed, &keyed_hash);
-}
-
-test "unkeyed shard keyedChunkHash returns original" {
-    const allocator = std.testing.allocator;
-    var builder = ShardBuilder.init(allocator);
-    defer builder.deinit();
-
-    const serialized = try builder.serialize();
-    defer allocator.free(serialized);
-
-    var reader = try ShardReader.init(allocator, serialized);
-
-    const original_hash = hashing.computeDataHash("test chunk");
-    const keyed_hash = reader.keyedChunkHash(original_hash);
-    try std.testing.expectEqualSlices(u8, &original_hash, &keyed_hash);
+    var key: [32]u8 = @splat(0);
+    key[0] = 99;
+    builder.setChunkHashKey(key);
+    const keyed = try builder.serialize();
+    defer allocator.free(keyed);
+    const expected = hashing.keyedChunkHash(chunk_hash, key);
+    try std.testing.expect(!std.mem.eql(u8, &chunk_hash, &expected));
+    try std.testing.expectEqualSlices(u8, &expected, &(try ShardReader.init(allocator, keyed)).keyedChunkHash(chunk_hash));
 }
 
 test "keyed shard findChunkLocation with keyed hash transformation" {
@@ -668,7 +528,8 @@ test "keyed shard findChunkLocation with keyed hash transformation" {
             .chunk_hash = keyed_chunk_hash,
             .byte_range_start = 100,
             .unpacked_segment_size = 5000,
-            .reserved = @splat(0),
+            .flags = 0,
+            .reserved = 0,
         },
     };
 
@@ -679,10 +540,236 @@ test "keyed shard findChunkLocation with keyed hash transformation" {
 
     var reader = try ShardReader.init(allocator, serialized);
 
-    // Look up using original (unkeyed) hash
-    const location = try reader.findChunkLocation(original_chunk_hash);
-    try std.testing.expect(location != null);
-    try std.testing.expectEqual(@as(u32, 100), location.?.byte_offset);
-    try std.testing.expectEqual(@as(u32, 5000), location.?.size);
-    try std.testing.expectEqualSlices(u8, &xorb_hash, &location.?.xorb_hash);
+    const location = (try reader.findChunkLocation(original_chunk_hash)).?;
+    try std.testing.expectEqual(100, location.byte_offset);
+    try std.testing.expectEqual(5000, location.size);
+    try std.testing.expectEqualSlices(u8, &xorb_hash, &location.xorb_hash);
+}
+
+fn testCasEntries(comptime n: usize) [n]CASChunkSequenceEntry {
+    var entries: [n]CASChunkSequenceEntry = undefined;
+    var offset: u32 = 0;
+    for (&entries, 0..) |*entry, i| {
+        entry.* = .{
+            .chunk_hash = hashing.computeDataHash(std.mem.asBytes(&i)),
+            .byte_range_start = offset,
+            .unpacked_segment_size = 1000,
+            .flags = 0,
+            .reserved = 0,
+        };
+        offset += 1000;
+    }
+    return entries;
+}
+
+fn testTerm(xorb_hash: hashing.Hash, start: u32, end: u32) FileDataSequenceEntry {
+    return .{
+        .xorb_hash = xorb_hash,
+        .cas_flags = 0,
+        .unpacked_segment_size = 1000 * (end - start),
+        .chunk_index_start = start,
+        .chunk_index_end = end,
+    };
+}
+
+test "parseCASInfo returns every chunk with its position" {
+    const allocator = std.testing.allocator;
+    var builder = ShardBuilder.init(allocator);
+    defer builder.deinit();
+
+    const xorb_hash = hashing.computeDataHash("xorb");
+    const entries = testCasEntries(3);
+    try builder.addCASInfo(xorb_hash, &entries, 3000, 0);
+    const data = try builder.serialize();
+    defer allocator.free(data);
+
+    const reader = try ShardReader.init(allocator, data);
+    var locations = try reader.parseCASInfo();
+    defer locations.deinit(allocator);
+
+    try std.testing.expectEqual(entries.len, locations.items.len);
+    for (entries, locations.items, 0..) |entry, location, i| {
+        try std.testing.expectEqualSlices(u8, &entry.chunk_hash, &location.hash);
+        try std.testing.expectEqualSlices(u8, &xorb_hash, &location.xorb_hash);
+        try std.testing.expectEqual(i, location.chunk_index);
+        try std.testing.expectEqual(entry.byte_range_start, location.byte_offset);
+        try std.testing.expectEqual(entry.unpacked_segment_size, location.size);
+    }
+}
+
+test "upload form stops after the CAS info section" {
+    const allocator = std.testing.allocator;
+    var builder = ShardBuilder.init(allocator);
+    defer builder.deinit();
+
+    const xorb_hash = hashing.computeDataHash("xorb");
+    const terms = [_]FileDataSequenceEntry{ testTerm(xorb_hash, 0, 2), testTerm(xorb_hash, 2, 3) };
+    const verification = [_]hashing.Hash{ hashing.computeDataHash("v0"), hashing.computeDataHash("v1") };
+    try builder.addFile(.{ .file_hash = hashing.computeDataHash("file"), .entries = &terms, .verification = &verification });
+    const cas_entries = testCasEntries(3);
+    try builder.addCASInfo(xorb_hash, &cas_entries, 3000, 0);
+
+    const data = try builder.serializeForUpload();
+    defer allocator.free(data);
+
+    // header, file header, 2 terms, 2 verification entries, bookend, CAS header, 3 chunks, bookend
+    try std.testing.expectEqual(48 * 12, data.len);
+    const header = std.mem.bytesToValue(ShardHeader, data[0..48]);
+    try std.testing.expectEqual(0, header.footer_size);
+
+    const file_header = std.mem.bytesToValue(FileDataSequenceHeader, data[48..96]);
+    try std.testing.expectEqual(constants.MdbFileFlagWithVerification, file_header.file_flags);
+    try std.testing.expectEqual(2, file_header.entry_count);
+    const second_check = std.mem.bytesToValue(FileVerificationEntry, data[48 * 5 ..][0..48]);
+    try std.testing.expectEqualSlices(u8, &verification[1], &second_check.range_hash);
+
+    try std.testing.expectEqualSlices(u8, &constants.MdbBookendMarker, data[48 * 6 ..][0..48]);
+    try std.testing.expectEqualSlices(u8, &constants.MdbBookendMarker, data[data.len - 48 ..]);
+}
+
+test "stored form points omitted lookup tables at the footer" {
+    const allocator = std.testing.allocator;
+    var builder = ShardBuilder.init(allocator);
+    defer builder.deinit();
+
+    const xorb_hash = hashing.computeDataHash("xorb");
+    const terms = [_]FileDataSequenceEntry{testTerm(xorb_hash, 0, 3)};
+    try builder.addFile(.{ .file_hash = hashing.computeDataHash("file"), .entries = &terms });
+    const cas_entries = testCasEntries(3);
+    try builder.addCASInfo(xorb_hash, &cas_entries, 3000, 2500);
+
+    const data = try builder.serialize();
+    defer allocator.free(data);
+
+    const reader = try ShardReader.init(allocator, data);
+    const footer = reader.footer;
+    try std.testing.expectEqual(constants.MdbFooterSize, reader.header.footer_size);
+    try std.testing.expectEqual(data.len - constants.MdbFooterSize, footer.footer_offset);
+    try std.testing.expectEqual(footer.footer_offset, footer.file_lookup_offset);
+    try std.testing.expectEqual(footer.footer_offset, footer.cas_lookup_offset);
+    try std.testing.expectEqual(footer.footer_offset, footer.chunk_lookup_offset);
+    try std.testing.expectEqual(3000, footer.materialized_bytes);
+    try std.testing.expectEqual(3000, footer.stored_bytes);
+    try std.testing.expectEqual(2500, footer.stored_bytes_on_disk);
+}
+
+test "all files in a shard must agree on verification" {
+    const allocator = std.testing.allocator;
+    var builder = ShardBuilder.init(allocator);
+    defer builder.deinit();
+
+    const xorb_hash = hashing.computeDataHash("xorb");
+    const terms = [_]FileDataSequenceEntry{testTerm(xorb_hash, 0, 1)};
+    const verification = [_]hashing.Hash{hashing.computeDataHash("v")};
+
+    try std.testing.expectError(error.VerificationCountMismatch, builder.addFile(.{
+        .file_hash = hashing.computeDataHash("a"),
+        .entries = &terms,
+        .verification = &.{},
+    }));
+    try builder.addFile(.{ .file_hash = hashing.computeDataHash("a"), .entries = &terms, .verification = &verification });
+    try std.testing.expectError(error.InconsistentVerification, builder.addFile(.{
+        .file_hash = hashing.computeDataHash("b"),
+        .entries = &terms,
+    }));
+    // An empty file still has the flag, with no verification entries.
+    try builder.addFile(.{ .file_hash = @splat(0), .entries = &.{}, .verification = &.{} });
+}
+
+test "metadata extension stores SHA-256 so that it prints as the usual hex digest" {
+    const allocator = std.testing.allocator;
+    var builder = ShardBuilder.init(allocator);
+    defer builder.deinit();
+
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash("abc", &digest, .{});
+    try builder.addFile(.{ .file_hash = @splat(0), .entries = &.{}, .sha256 = digest });
+
+    const data = try builder.serializeForUpload();
+    defer allocator.free(data);
+
+    const file_header = std.mem.bytesToValue(FileDataSequenceHeader, data[48..96]);
+    try std.testing.expectEqual(constants.MdbFileFlagWithMetadataExt, file_header.file_flags);
+    const metadata = std.mem.bytesToValue(FileMetadataExt, data[96..144]);
+    try std.testing.expectEqualStrings(
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        &hashing.hashToHex(metadata.sha256_hash),
+    );
+}
+
+test "shard reader rejects shards it cannot trust" {
+    const allocator = std.testing.allocator;
+    var builder = ShardBuilder.init(allocator);
+    defer builder.deinit();
+    const cas_entries = testCasEntries(2);
+    try builder.addCASInfo(hashing.computeDataHash("xorb"), &cas_entries, 2000, 0);
+
+    const stored = try builder.serialize();
+    defer allocator.free(stored);
+    const upload = try builder.serializeForUpload();
+    defer allocator.free(upload);
+
+    try std.testing.expectError(error.ShardHasNoFooter, ShardReader.init(allocator, upload));
+
+    const copy = try allocator.dupe(u8, stored);
+    defer allocator.free(copy);
+
+    copy[0] ^= 1;
+    try std.testing.expectError(error.NotAShard, ShardReader.init(allocator, copy));
+    copy[0] ^= 1;
+
+    const footer_start = copy.len - constants.MdbFooterSize;
+    const cas_info_offset = copy[footer_start + 16 ..][0..8];
+    std.mem.writeInt(u64, cas_info_offset, copy.len, .little);
+    try std.testing.expectError(error.CorruptShard, ShardReader.init(allocator, copy));
+    @memcpy(copy, stored);
+
+    // Claim more chunks than the section holds.
+    const cas_start: usize = @intCast(std.mem.readInt(u64, stored[footer_start + 16 ..][0..8], .little));
+    std.mem.writeInt(u32, copy[cas_start + 36 ..][0..4], 1000, .little);
+    const reader = try ShardReader.init(allocator, copy);
+    try std.testing.expectError(error.TruncatedShard, reader.parseCASInfo());
+}
+
+test "shard reader stops the CAS section at the lookup tables" {
+    const allocator = std.testing.allocator;
+    var builder = ShardBuilder.init(allocator);
+    defer builder.deinit();
+    const cas_entries = testCasEntries(2);
+    const xorb_hash = hashing.computeDataHash("xorb");
+    try builder.addCASInfo(xorb_hash, &cas_entries, 2000, 0);
+
+    const stored = try builder.serialize();
+    defer allocator.free(stored);
+
+    // Insert a one-entry xorb lookup table before the footer, as xet-core does.
+    const footer_start = stored.len - constants.MdbFooterSize;
+    var footer = std.mem.bytesToValue(ShardFooter, stored[footer_start..][0..constants.MdbFooterSize]);
+    var table: [12]u8 = undefined;
+    std.mem.writeInt(u64, table[0..8], std.mem.readInt(u64, xorb_hash[0..8], .little), .little);
+    std.mem.writeInt(u32, table[8..12], 0, .little);
+    footer.cas_lookup_num_entries = 1;
+    footer.chunk_lookup_offset += table.len;
+    footer.footer_offset += table.len;
+
+    const with_tables = try std.mem.concat(allocator, u8, &.{ stored[0..footer_start], &table, std.mem.asBytes(&footer) });
+    defer allocator.free(with_tables);
+
+    const reader = try ShardReader.init(allocator, with_tables);
+    try std.testing.expectEqual(footer_start - footer.cas_info_offset, reader.getCASInfoSection().len);
+    var locations = try reader.parseCASInfo();
+    defer locations.deinit(allocator);
+    try std.testing.expectEqual(2, locations.items.len);
+}
+
+test "a key expiry of all ones means no expiry" {
+    const allocator = std.testing.allocator;
+    var builder = ShardBuilder.init(allocator);
+    defer builder.deinit();
+    builder.setKeyExpiry(std.math.maxInt(u64));
+
+    const data = try builder.serialize();
+    defer allocator.free(data);
+    const reader = try ShardReader.init(allocator, data);
+    try std.testing.expectEqual(null, reader.getKeyExpiry());
 }

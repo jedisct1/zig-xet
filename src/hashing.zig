@@ -76,6 +76,18 @@ fn swapWords(bytes: [32]u8) [32]u8 {
     return @bitCast(@byteSwap(words));
 }
 
+/// Store a SHA-256 digest the way shards do, so that hashToHex() prints the usual hex digest.
+pub fn sha256DigestToHash(digest: [32]u8) Hash {
+    return swapWords(digest);
+}
+
+/// Whether a chunk's hash makes it a candidate for global deduplication.
+/// The first chunk of a file is always a candidate, whatever its hash.
+pub fn isGlobalDedupEligible(chunk_hash: Hash) bool {
+    const value = std.mem.readInt(u64, chunk_hash[24..32], .little);
+    return value % constants.GlobalDedupModulus == 0;
+}
+
 pub const MerkleNode = struct {
     hash: Hash,
     size: u64,
@@ -444,4 +456,26 @@ test "keyedHashOfHash is consistent with keyedHash on hash bytes" {
     const result2 = keyedHash(key, &hash_input);
 
     try std.testing.expectEqualSlices(u8, &result1, &result2);
+}
+
+test "sha256DigestToHash keeps the usual hex form" {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash("abc", &digest, .{});
+    const expected_hex = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const hash = sha256DigestToHash(digest);
+    try std.testing.expectEqualStrings(expected_hex, &hashToHex(hash));
+    try std.testing.expectEqualSlices(u8, &.{ 0xea, 0xcf, 0x01, 0x8f, 0xbf, 0x16, 0x78, 0xba }, hash[0..8]);
+}
+
+test "global dedup eligibility uses the last 8 bytes as little-endian" {
+    var hash: Hash = @splat(0);
+    std.mem.writeInt(u64, hash[24..32], 1024, .little);
+    try std.testing.expect(isGlobalDedupEligible(hash));
+
+    std.mem.writeInt(u64, hash[24..32], 1, .little);
+    try std.testing.expect(!isGlobalDedupEligible(hash));
+
+    hash = @splat(0);
+    hash[0] = 1;
+    try std.testing.expect(isGlobalDedupEligible(hash));
 }

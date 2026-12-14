@@ -100,17 +100,17 @@ fn buildUploadShard(
     var builder = shard.ShardBuilder.init(allocator);
     defer builder.deinit();
 
-    try builder.addFileInfoWithVerification(
-        file_hash,
-        &.{.{
+    try builder.addFile(.{
+        .file_hash = file_hash,
+        .entries = &.{.{
             .xorb_hash = xorb_hash,
             .cas_flags = 0,
             .unpacked_segment_size = @intCast(total_size),
             .chunk_index_start = 0,
             .chunk_index_end = @intCast(chunk_hashes.len),
         }},
-        chunk_hashes,
-    );
+        .verification = &.{shard.computeVerificationHash(chunk_hashes)},
+    });
 
     const cas_entries = try allocator.alloc(shard.CASChunkSequenceEntry, chunk_hashes.len);
     defer allocator.free(cas_entries);
@@ -121,7 +121,8 @@ fn buildUploadShard(
             .chunk_hash = chunk_hash,
             .byte_range_start = raw_offset,
             .unpacked_segment_size = chunk_size,
-            .reserved = @splat(0),
+            .flags = 0,
+            .reserved = 0,
         };
         raw_offset += chunk_size;
     }
@@ -133,5 +134,5 @@ fn buildUploadShard(
         @intCast(xorb_data.len),
     );
 
-    return builder.serialize();
+    return builder.serializeForUpload();
 }
