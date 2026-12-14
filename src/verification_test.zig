@@ -18,8 +18,8 @@ fn createRandomData(allocator: std.mem.Allocator, n: usize, seed: u64) ![]u8 {
 
     var pos: usize = 0;
     while (pos < n) {
-        const next_u64 = splitmix64Next(&state);
-        const bytes = std.mem.asBytes(&next_u64);
+        var bytes: [8]u8 = undefined;
+        std.mem.writeInt(u64, &bytes, splitmix64Next(&state), .little);
         const to_copy = @min(8, n - pos);
         @memcpy(ret[pos..][0..to_copy], bytes[0..to_copy]);
         pos += to_copy;
