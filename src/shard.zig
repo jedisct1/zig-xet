@@ -10,6 +10,10 @@ const constants = @import("constants.zig");
 const hashing = @import("hashing.zig");
 const test_util = @import("test_util.zig");
 
+const file_lookup_entry_size = 12;
+const cas_lookup_entry_size = 12;
+const chunk_lookup_entry_size = 16;
+
 pub const ShardHeader = extern struct {
     magic_tag: [32]u8,
     version: u64,
@@ -333,6 +337,20 @@ pub const ShardReader = struct {
             return error.CorruptShard;
         }
 
+        // The lookup tables fill the space between the CAS info section and the footer, one after the other.
+        const tables = [_]struct { offset: u64, count: u64, entry_size: u64 }{
+            .{ .offset = footer.file_lookup_offset, .count = footer.file_lookup_num_entries, .entry_size = file_lookup_entry_size },
+            .{ .offset = footer.cas_lookup_offset, .count = footer.cas_lookup_num_entries, .entry_size = cas_lookup_entry_size },
+            .{ .offset = footer.chunk_lookup_offset, .count = footer.chunk_lookup_num_entries, .entry_size = chunk_lookup_entry_size },
+        };
+        var tables_end = footer.file_lookup_offset;
+        for (tables) |table| {
+            if (table.offset != tables_end) return error.CorruptShard;
+            const size = std.math.mul(u64, table.count, table.entry_size) catch return error.CorruptShard;
+            tables_end = std.math.add(u64, table.offset, size) catch return error.CorruptShard;
+        }
+        if (tables_end != footer_offset) return error.CorruptShard;
+
         return .{
             .allocator = allocator,
             .data = data,
@@ -361,12 +379,19 @@ pub const ShardReader = struct {
         var reader: std.Io.Reader = .fixed(self.getCasInfoSection());
         while (true) {
             const record = reader.peekArray(constants.mdb_entry_size) catch return error.TruncatedShard;
-            if (std.mem.allEqual(u8, record[0..32], 0xFF)) break;
+            if (std.mem.allEqual(u8, record[0..32], 0xFF)) {
+                if (reader.bufferedLen() != record.len) return error.CorruptShard; // nothing may follow the bookend
+                break;
+            }
             const header = reader.takeStruct(CasChunkSequenceHeader, .little) catch unreachable;
             if (header.entry_count > reader.bufferedLen() / constants.mdb_entry_size) return error.TruncatedShard;
 
+            // Chunks are stored one after the other, so each one starts where the previous one ended.
+            var byte_offset: u64 = 0;
             for (0..header.entry_count) |i| {
                 const entry = reader.takeStruct(CasChunkSequenceEntry, .little) catch unreachable;
+                if (entry.byte_range_start != byte_offset) return error.CorruptShard;
+                byte_offset += entry.unpacked_segment_size;
 
                 try locations.append(self.allocator, .{
                     .hash = entry.chunk_hash,
@@ -376,6 +401,7 @@ pub const ShardReader = struct {
                     .size = entry.unpacked_segment_size,
                 });
             }
+            if (byte_offset != header.total_raw_bytes) return error.CorruptShard;
         }
 
         return locations;
@@ -503,17 +529,9 @@ test "keyed shard findChunkLocation with keyed hash transformation" {
     const keyed_chunk_hash = hashing.keyedChunkHash(original_chunk_hash, chunk_hash_key);
     const xorb_hash = hashing.computeDataHash("xorb");
 
-    const cas_entries = [_]CasChunkSequenceEntry{
-        .{
-            .chunk_hash = keyed_chunk_hash,
-            .byte_range_start = 100,
-            .unpacked_segment_size = 5000,
-            .flags = 0,
-            .reserved = 0,
-        },
-    };
-
-    try builder.addCasInfo(xorb_hash, &cas_entries, 5000, 3000);
+    var cas_entries = testCasEntries(2);
+    cas_entries[1].chunk_hash = keyed_chunk_hash;
+    try builder.addCasInfo(xorb_hash, &cas_entries, rawBytes(&cas_entries), 3000);
 
     const serialized = try builder.serialize(.stored);
     defer allocator.free(serialized);
@@ -521,8 +539,8 @@ test "keyed shard findChunkLocation with keyed hash transformation" {
     var reader = try ShardReader.init(allocator, serialized);
 
     const location = (try reader.findChunkLocation(original_chunk_hash)).?;
-    try std.testing.expectEqual(100, location.byte_offset);
-    try std.testing.expectEqual(5000, location.size);
+    try std.testing.expectEqual(1000, location.byte_offset);
+    try std.testing.expectEqual(1001, location.size);
     try std.testing.expectEqualSlices(u8, &xorb_hash, &location.xorb_hash);
 }
 
@@ -542,6 +560,11 @@ fn testCasEntries(comptime n: usize) [n]CasChunkSequenceEntry {
     return entries;
 }
 
+fn rawBytes(entries: []const CasChunkSequenceEntry) u32 {
+    const last = entries[entries.len - 1];
+    return last.byte_range_start + last.unpacked_segment_size;
+}
+
 fn testTerm(xorb_hash: hashing.Hash, start: u32, end: u32) FileDataSequenceEntry {
     return .{
         .xorb_hash = xorb_hash,
@@ -559,7 +582,7 @@ test "parseCasInfo returns every chunk with its position" {
 
     const xorb_hash = hashing.computeDataHash("xorb");
     const entries = testCasEntries(3);
-    try builder.addCasInfo(xorb_hash, &entries, 3000, 0);
+    try builder.addCasInfo(xorb_hash, &entries, rawBytes(&entries), 0);
     const data = try builder.serialize(.stored);
     defer allocator.free(data);
 
@@ -587,7 +610,7 @@ test "upload form stops after the CAS info section" {
     const verification = [_]hashing.Hash{ hashing.computeDataHash("v0"), hashing.computeDataHash("v1") };
     try builder.addFile(.{ .file_hash = hashing.computeDataHash("file"), .entries = &terms, .verification = &verification });
     const cas_entries = testCasEntries(3);
-    try builder.addCasInfo(xorb_hash, &cas_entries, 3000, 0);
+    try builder.addCasInfo(xorb_hash, &cas_entries, rawBytes(&cas_entries), 0);
 
     const data = try builder.serialize(.upload);
     defer allocator.free(data);
@@ -616,7 +639,7 @@ test "stored form points omitted lookup tables at the footer" {
     const terms = [_]FileDataSequenceEntry{testTerm(xorb_hash, 0, 3)};
     try builder.addFile(.{ .file_hash = hashing.computeDataHash("file"), .entries = &terms });
     const cas_entries = testCasEntries(3);
-    try builder.addCasInfo(xorb_hash, &cas_entries, 3000, 2500);
+    try builder.addCasInfo(xorb_hash, &cas_entries, rawBytes(&cas_entries), 2500);
 
     const data = try builder.serialize(.stored);
     defer allocator.free(data);
@@ -631,7 +654,7 @@ test "stored form points omitted lookup tables at the footer" {
     try std.testing.expectEqual(footer.footer_offset, footer.cas_lookup_offset);
     try std.testing.expectEqual(footer.footer_offset, footer.chunk_lookup_offset);
     try std.testing.expectEqual(3000, footer.materialized_bytes);
-    try std.testing.expectEqual(3000, footer.stored_bytes);
+    try std.testing.expectEqual(rawBytes(&cas_entries), footer.stored_bytes);
     try std.testing.expectEqual(2500, footer.stored_bytes_on_disk);
 }
 
@@ -684,7 +707,7 @@ test "shard reader rejects shards it cannot trust" {
     var builder = ShardBuilder.init(allocator);
     defer builder.deinit();
     const cas_entries = testCasEntries(2);
-    try builder.addCasInfo(hashing.computeDataHash("xorb"), &cas_entries, 2000, 0);
+    try builder.addCasInfo(hashing.computeDataHash("xorb"), &cas_entries, rawBytes(&cas_entries), 0);
 
     const stored = try builder.serialize(.stored);
     defer allocator.free(stored);
@@ -707,6 +730,18 @@ test "shard reader rejects shards it cannot trust" {
     bad_footer.cas_info_offset = stored.len;
     try test_util.writeStruct(copy[footer_start..], bad_footer);
     try std.testing.expectError(error.CorruptShard, ShardReader.init(allocator, copy));
+
+    // Lookup tables that overlap the footer, or leave a gap before it.
+    bad_footer = footer;
+    bad_footer.chunk_lookup_num_entries = 1;
+    try test_util.writeStruct(copy[footer_start..], bad_footer);
+    try std.testing.expectError(error.CorruptShard, ShardReader.init(allocator, copy));
+    bad_footer = footer;
+    bad_footer.file_lookup_offset -= constants.mdb_entry_size;
+    bad_footer.cas_lookup_offset -= constants.mdb_entry_size;
+    bad_footer.chunk_lookup_offset -= constants.mdb_entry_size;
+    try test_util.writeStruct(copy[footer_start..], bad_footer);
+    try std.testing.expectError(error.CorruptShard, ShardReader.init(allocator, copy));
     @memcpy(copy, stored);
 
     const cas_start: usize = @intCast(footer.cas_info_offset);
@@ -716,6 +751,20 @@ test "shard reader rejects shards it cannot trust" {
     bad_header.entry_count = 1000;
     try test_util.writeStruct(copy[cas_start..], bad_header);
     try std.testing.expectError(error.TruncatedShard, (try ShardReader.init(allocator, copy)).parseCasInfo());
+
+    // The chunks don't add up to the size of the xorb.
+    bad_header = cas_header;
+    bad_header.total_raw_bytes -= 1;
+    try test_util.writeStruct(copy[cas_start..], bad_header);
+    try std.testing.expectError(error.CorruptShard, (try ShardReader.init(allocator, copy)).parseCasInfo());
+    @memcpy(copy, stored);
+
+    // The second chunk doesn't start where the first one ends.
+    const second_start = cas_start + 2 * constants.mdb_entry_size;
+    var bad_entry = try test_util.readStruct(CasChunkSequenceEntry, stored[second_start..]);
+    bad_entry.byte_range_start += 1;
+    try test_util.writeStruct(copy[second_start..], bad_entry);
+    try std.testing.expectError(error.CorruptShard, (try ShardReader.init(allocator, copy)).parseCasInfo());
 }
 
 test "shard reader stops the CAS section at the lookup tables" {
@@ -724,7 +773,7 @@ test "shard reader stops the CAS section at the lookup tables" {
     defer builder.deinit();
     const cas_entries = testCasEntries(2);
     const xorb_hash = hashing.computeDataHash("xorb");
-    try builder.addCasInfo(xorb_hash, &cas_entries, 2000, 0);
+    try builder.addCasInfo(xorb_hash, &cas_entries, rawBytes(&cas_entries), 0);
 
     const stored = try builder.serialize(.stored);
     defer allocator.free(stored);
@@ -732,7 +781,7 @@ test "shard reader stops the CAS section at the lookup tables" {
     // Insert a one-entry xorb lookup table before the footer, as xet-core does.
     const footer_start = stored.len - constants.mdb_footer_size;
     var footer = try test_util.readStruct(ShardFooter, stored[footer_start..]);
-    var table: [12]u8 = @splat(0);
+    var table: [cas_lookup_entry_size]u8 = @splat(0);
     table[0..8].* = xorb_hash[0..8].*;
     footer.cas_lookup_num_entries = 1;
     footer.chunk_lookup_offset += table.len;
@@ -747,6 +796,14 @@ test "shard reader stops the CAS section at the lookup tables" {
     var locations = try reader.parseCasInfo();
     defer locations.deinit(allocator);
     try std.testing.expectEqual(2, locations.items.len);
+
+    // Same bytes, but the table now sits inside the CAS section, after its bookend.
+    var junk_footer = footer;
+    junk_footer.file_lookup_offset += table.len;
+    junk_footer.cas_lookup_offset += table.len;
+    junk_footer.cas_lookup_num_entries = 0;
+    try test_util.writeStruct(with_tables[with_tables.len - constants.mdb_footer_size ..], junk_footer);
+    try std.testing.expectError(error.CorruptShard, (try ShardReader.init(allocator, with_tables)).parseCasInfo());
 }
 
 test "a key expiry of all ones means no expiry" {
