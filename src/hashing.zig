@@ -192,7 +192,7 @@ test "hash to hex conversion" {
     const hash = computeDataHash(data);
     const hex = hashToHex(hash);
 
-    try std.testing.expectEqual(@as(usize, 64), hex.len);
+    try std.testing.expectEqual(64, hex.len);
     for (hex) |c| {
         try std.testing.expect((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f'));
     }

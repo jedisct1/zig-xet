@@ -34,9 +34,9 @@ test "random data generation" {
     const data = try createRandomData(allocator, 1000000, 0);
     defer allocator.free(data);
 
-    try testing.expectEqual(@as(u8, 175), data[0]);
-    try testing.expectEqual(@as(u8, 132), data[127]);
-    try testing.expectEqual(@as(u8, 118), data[111111]);
+    try testing.expectEqual(175, data[0]);
+    try testing.expectEqual(132, data[127]);
+    try testing.expectEqual(118, data[111111]);
 }
 
 test "chunking 1MB random data (seed 0)" {
@@ -164,14 +164,14 @@ test "protocol constants" {
     try testing.expectEqualSlices(u8, &expected_internal_key, &constants.internal_node_key);
 
     // Verify chunking constants
-    try testing.expectEqual(@as(usize, 64 * 1024), constants.target_chunk_size);
-    try testing.expectEqual(@as(usize, 8 * 1024), constants.min_chunk_size);
-    try testing.expectEqual(@as(usize, 128 * 1024), constants.max_chunk_size);
-    try testing.expectEqual(@as(u64, 0xFFFF000000000000), constants.gear_hash_mask);
+    try testing.expectEqual(64 * 1024, constants.target_chunk_size);
+    try testing.expectEqual(8 * 1024, constants.min_chunk_size);
+    try testing.expectEqual(128 * 1024, constants.max_chunk_size);
+    try testing.expectEqual(0xFFFF000000000000, constants.gear_hash_mask);
 }
 
 test "gearhash table" {
-    try testing.expectEqual(@as(usize, 256), constants.gear_hash_table.len);
+    try testing.expectEqual(256, constants.gear_hash_table.len);
 
     const expected_first_10 = [_]u64{
         0xb088d3a9e840f559,

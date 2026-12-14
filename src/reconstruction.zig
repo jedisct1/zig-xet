@@ -228,13 +228,13 @@ test "copyTermIntoRange applies skip and truncation" {
 
     const term_a = "abcdef";
     copyTermIntoRange(result, term_a, &pending_skip, &result_offset, &remaining);
-    try std.testing.expectEqual(@as(usize, 0), pending_skip);
-    try std.testing.expectEqual(@as(usize, 3), result_offset);
-    try std.testing.expectEqual(@as(usize, 2), remaining);
+    try std.testing.expectEqual(0, pending_skip);
+    try std.testing.expectEqual(3, result_offset);
+    try std.testing.expectEqual(2, remaining);
     try std.testing.expectEqualSlices(u8, "def", result[0..result_offset]);
 
     const term_b = "ghij";
     copyTermIntoRange(result, term_b, &pending_skip, &result_offset, &remaining);
-    try std.testing.expectEqual(@as(usize, 0), remaining);
+    try std.testing.expectEqual(0, remaining);
     try std.testing.expectEqualSlices(u8, "defgh", result[0..result_offset]);
 }

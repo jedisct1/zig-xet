@@ -166,9 +166,9 @@ pub fn chunkBufferWithAlgorithm(allocator: std.mem.Allocator, data: []const u8, 
 
 test "chunker initialization" {
     const chunker = Chunker.init();
-    try std.testing.expectEqual(@as(u64, 0), chunker.hash);
-    try std.testing.expectEqual(@as(usize, 0), chunker.position);
-    try std.testing.expectEqual(@as(usize, 0), chunker.chunk_start);
+    try std.testing.expectEqual(0, chunker.hash);
+    try std.testing.expectEqual(0, chunker.position);
+    try std.testing.expectEqual(0, chunker.chunk_start);
     try std.testing.expect(chunker.first_chunk);
 }
 
@@ -181,15 +181,15 @@ test "chunker reset" {
 
     chunker.reset();
 
-    try std.testing.expectEqual(@as(u64, 0), chunker.hash);
-    try std.testing.expectEqual(@as(usize, 0), chunker.position);
-    try std.testing.expectEqual(@as(usize, 0), chunker.chunk_start);
+    try std.testing.expectEqual(0, chunker.hash);
+    try std.testing.expectEqual(0, chunker.position);
+    try std.testing.expectEqual(0, chunker.chunk_start);
     try std.testing.expect(chunker.first_chunk);
 }
 
 test "chunk boundary size calculation" {
     const boundary = ChunkBoundary{ .start = 100, .end = 200 };
-    try std.testing.expectEqual(@as(usize, 100), boundary.size());
+    try std.testing.expectEqual(100, boundary.size());
 }
 
 test "small buffer chunking" {
@@ -199,9 +199,9 @@ test "small buffer chunking" {
     var chunks = try chunkBuffer(allocator, data);
     defer chunks.deinit(allocator);
 
-    try std.testing.expectEqual(@as(usize, 1), chunks.items.len);
-    try std.testing.expectEqual(@as(usize, 0), chunks.items[0].start);
-    try std.testing.expectEqual(@as(usize, data.len), chunks.items[0].end);
+    try std.testing.expectEqual(1, chunks.items.len);
+    try std.testing.expectEqual(0, chunks.items[0].start);
+    try std.testing.expectEqual(data.len, chunks.items[0].end);
 }
 
 test "deterministic chunking" {
@@ -261,8 +261,8 @@ test "max chunk size enforcement" {
 test "ultracdc chunker initialization" {
     const chunker = Chunker.initWithAlgorithm(.ultracdc);
     try std.testing.expectEqual(ChunkingAlgorithm.ultracdc, chunker.algorithm);
-    try std.testing.expectEqual(@as(usize, 0), chunker.position);
-    try std.testing.expectEqual(@as(usize, 0), chunker.chunk_start);
+    try std.testing.expectEqual(0, chunker.position);
+    try std.testing.expectEqual(0, chunker.chunk_start);
 }
 
 test "ultracdc deterministic chunking" {

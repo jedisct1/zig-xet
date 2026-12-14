@@ -50,7 +50,7 @@ pub const Bar = struct {
 
         const elapsed = self.start.untilNow(self.io);
         const elapsed_ns: i96 = elapsed.raw.nanoseconds;
-        const elapsed_s = @as(f64, @floatFromInt(elapsed_ns)) / @as(f64, std.time.ns_per_s);
+        const elapsed_s = @as(f64, @floatFromInt(elapsed_ns)) / std.time.ns_per_s;
         const done_mb = @as(f64, @floatFromInt(completed)) / (1024.0 * 1024.0);
         const total_mb = @as(f64, @floatFromInt(total)) / (1024.0 * 1024.0);
         const speed = if (elapsed_s > 0) done_mb / elapsed_s else 0;

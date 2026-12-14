@@ -98,7 +98,7 @@ fn downloadFile(
 
     const elapsed = start_time.untilNow(io);
     const elapsed_ns: i96 = elapsed.raw.nanoseconds;
-    const elapsed_s = @as(f64, @floatFromInt(elapsed_ns)) / @as(f64, std.time.ns_per_s);
+    const elapsed_s = @as(f64, @floatFromInt(elapsed_ns)) / std.time.ns_per_s;
 
     const file_size = file.size;
     const size_mb = @as(f64, @floatFromInt(file_size)) / (1024.0 * 1024.0);
@@ -220,7 +220,7 @@ pub fn main(init: std.process.Init) !void {
 
         const elapsed = start_time.untilNow(io);
         const elapsed_ns: i96 = elapsed.raw.nanoseconds;
-        const elapsed_s = @as(f64, @floatFromInt(elapsed_ns)) / @as(f64, std.time.ns_per_s);
+        const elapsed_s = @as(f64, @floatFromInt(elapsed_ns)) / std.time.ns_per_s;
 
         try stdout.print("\nAll downloads complete!\n", .{});
         try stdout.print("  Files: {d}/{d}\n", .{ downloaded, total_files });

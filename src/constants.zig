@@ -188,7 +188,7 @@ test "gearhash table has correct size" {
 }
 
 test "gearhash mask is correct" {
-    try std.testing.expectEqual(@as(u64, 0xFFFF000000000000), gear_hash_mask);
+    try std.testing.expectEqual(0xFFFF000000000000, gear_hash_mask);
 }
 
 test "blake3 keys have correct size" {

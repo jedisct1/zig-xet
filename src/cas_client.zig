@@ -552,7 +552,7 @@ pub const CasClient = struct {
         );
         defer parsed.deinit();
 
-        const result = @as(u8, @intCast(parsed.value.object.get("result").?.integer));
+        const result: u8 = @intCast(parsed.value.object.get("result").?.integer);
 
         return ShardUploadResponse{ .result = result };
     }
@@ -586,19 +586,19 @@ test "parseReconstruction extracts terms and fetch info" {
     var recon = try parseReconstruction(allocator, body);
     defer recon.deinit();
 
-    try std.testing.expectEqual(@as(u64, 42), recon.offset_into_first_range);
-    try std.testing.expectEqual(@as(usize, 1), recon.terms.len);
-    try std.testing.expectEqual(@as(u32, 1000), recon.terms[0].unpacked_length);
-    try std.testing.expectEqual(@as(u32, 0), recon.terms[0].range.start);
-    try std.testing.expectEqual(@as(u32, 5), recon.terms[0].range.end);
+    try std.testing.expectEqual(42, recon.offset_into_first_range);
+    try std.testing.expectEqual(1, recon.terms.len);
+    try std.testing.expectEqual(1000, recon.terms[0].unpacked_length);
+    try std.testing.expectEqual(0, recon.terms[0].range.start);
+    try std.testing.expectEqual(5, recon.terms[0].range.end);
 
     const expected_hash = try hashing.hexToHash("cfc5d07f6f03c29bbf424132963fe08d19a37d5757aaf520bf08119f05cd56d6");
     try std.testing.expectEqualSlices(u8, &expected_hash, &recon.terms[0].hash);
 
     const infos = recon.fetch_info.get("cfc5d07f6f03c29bbf424132963fe08d19a37d5757aaf520bf08119f05cd56d6").?;
-    try std.testing.expectEqual(@as(usize, 1), infos.len);
+    try std.testing.expectEqual(1, infos.len);
     try std.testing.expectEqualStrings("https://example.com/xorb", infos[0].url);
-    try std.testing.expectEqual(@as(u64, 999), infos[0].url_range.end);
+    try std.testing.expectEqual(999, infos[0].url_range.end);
 }
 
 test "hash conversion - API hex format" {
@@ -615,7 +615,7 @@ test "hash conversion - API hex format" {
     defer allocator.free(hex);
 
     // Verify length
-    try testing.expectEqual(@as(usize, 64), hex.len);
+    try testing.expectEqual(64, hex.len);
 
     // Convert back and verify
     const hash_back = try apiHexToHash(hex);

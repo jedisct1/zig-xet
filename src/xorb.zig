@@ -245,8 +245,8 @@ test "xorb builder initialization" {
     var builder = XorbBuilder.init(allocator);
     defer builder.deinit();
 
-    try std.testing.expectEqual(@as(usize, 0), builder.chunks.items.len);
-    try std.testing.expectEqual(@as(usize, 0), builder.total_size);
+    try std.testing.expectEqual(0, builder.chunks.items.len);
+    try std.testing.expectEqual(0, builder.total_size);
 }
 
 test "xorb builder add chunk" {
@@ -258,7 +258,7 @@ test "xorb builder add chunk" {
     const added = try builder.addChunk(data);
 
     try std.testing.expect(added);
-    try std.testing.expectEqual(@as(usize, 1), builder.chunks.items.len);
+    try std.testing.expectEqual(1, builder.chunks.items.len);
     try std.testing.expectEqual(data, builder.chunks.items[0].data);
 }
 

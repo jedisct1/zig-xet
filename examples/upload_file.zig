@@ -168,7 +168,7 @@ pub fn main(init: std.process.Init) !void {
 
     const elapsed = start_time.untilNow(io);
     const elapsed_ns: i96 = elapsed.raw.nanoseconds;
-    const elapsed_ms = @as(f64, @floatFromInt(elapsed_ns)) / @as(f64, std.time.ns_per_ms);
+    const elapsed_ms = @as(f64, @floatFromInt(elapsed_ns)) / std.time.ns_per_ms;
     const elapsed_s = elapsed_ms / 1000.0;
 
     try stdout.print("\nUpload complete!\n", .{});
