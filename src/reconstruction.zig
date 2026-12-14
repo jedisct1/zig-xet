@@ -41,7 +41,7 @@ pub const FileReconstructor = if (has_network) struct {
     fn fetchXorbForTerm(
         self: *FileReconstructor,
         term: cas_client.ReconstructionTerm,
-        fetch_info_map: std.StringHashMap([]cas_client.FetchInfo),
+        fetch_info_map: std.StringHashMapUnmanaged([]cas_client.FetchInfo),
     ) !XorbData {
         const hash_hex = try cas_client.hashToApiHex(term.hash, self.allocator);
         defer self.allocator.free(hash_hex);

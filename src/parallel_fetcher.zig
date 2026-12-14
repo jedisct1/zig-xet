@@ -171,7 +171,7 @@ pub const ParallelFetcher = struct {
     pub fn fetchAll(
         self: *ParallelFetcher,
         terms: []cas_client.ReconstructionTerm,
-        fetch_info_map: std.StringHashMap([]cas_client.FetchInfo),
+        fetch_info_map: std.StringHashMapUnmanaged([]cas_client.FetchInfo),
         progress: ?ProgressCallback,
     ) ![]ChunkResult {
         if (terms.len == 0) {
@@ -264,7 +264,7 @@ pub const ParallelFetcher = struct {
     pub fn fetchAndWrite(
         self: *ParallelFetcher,
         terms: []cas_client.ReconstructionTerm,
-        fetch_info_map: std.StringHashMap([]cas_client.FetchInfo),
+        fetch_info_map: std.StringHashMapUnmanaged([]cas_client.FetchInfo),
         writer: *std.Io.Writer,
         progress: ?ProgressCallback,
     ) !void {

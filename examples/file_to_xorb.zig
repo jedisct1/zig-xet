@@ -48,7 +48,7 @@ const XorbCreator = struct {
     max_xorb_size: usize,
     verbose: bool,
 
-    chunk_dedup: std.AutoHashMap(xet.hashing.Hash, ChunkLocation),
+    chunk_dedup: std.AutoHashMapUnmanaged(xet.hashing.Hash, ChunkLocation),
     xorbs: std.ArrayList(XorbInfo),
     current_builder: ?*xet.xorb.XorbBuilder,
     current_chunk_count: u32,
@@ -70,7 +70,7 @@ const XorbCreator = struct {
             .chunking_algorithm = chunking_algorithm,
             .max_xorb_size = xet.constants.MaxXorbSize,
             .verbose = verbose,
-            .chunk_dedup = std.AutoHashMap(xet.hashing.Hash, ChunkLocation).init(allocator),
+            .chunk_dedup = .empty,
             .xorbs = .empty,
             .current_builder = null,
             .current_chunk_count = 0,
@@ -81,7 +81,7 @@ const XorbCreator = struct {
     }
 
     fn deinit(self: *XorbCreator) void {
-        self.chunk_dedup.deinit();
+        self.chunk_dedup.deinit(self.allocator);
         if (self.current_builder) |builder| {
             builder.deinit();
             self.allocator.destroy(builder);
@@ -159,7 +159,7 @@ const XorbCreator = struct {
         self.current_chunk_count += 1;
         self.current_estimated_size += estimated_chunk_size;
 
-        try self.chunk_dedup.put(chunk_hash, location);
+        try self.chunk_dedup.put(self.allocator, chunk_hash, location);
 
         return .{ .location = location, .is_duplicate = false };
     }

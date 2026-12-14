@@ -141,7 +141,7 @@ pub const ReconstructionResponse = struct {
     /// List of reconstruction terms
     terms: []ReconstructionTerm,
     /// Fetch information for downloading xorbs (map from xorb hash to fetch info)
-    fetch_info: std.StringHashMap([]FetchInfo),
+    fetch_info: std.StringHashMapUnmanaged([]FetchInfo),
 
     allocator: Allocator,
 
@@ -151,14 +151,14 @@ pub const ReconstructionResponse = struct {
     }
 };
 
-fn freeFetchInfoMap(allocator: Allocator, map: *std.StringHashMap([]FetchInfo)) void {
+fn freeFetchInfoMap(allocator: Allocator, map: *std.StringHashMapUnmanaged([]FetchInfo)) void {
     var iter = map.iterator();
     while (iter.next()) |entry| {
         allocator.free(entry.key_ptr.*);
         for (entry.value_ptr.*) |*info| info.deinit();
         allocator.free(entry.value_ptr.*);
     }
-    map.deinit();
+    map.deinit(allocator);
 }
 
 fn parseReconstruction(allocator: Allocator, body: []const u8) !ReconstructionResponse {
@@ -189,7 +189,7 @@ fn parseReconstruction(allocator: Allocator, body: []const u8) !ReconstructionRe
         };
     }
 
-    var fetch_info_map = std.StringHashMap([]FetchInfo).init(allocator);
+    var fetch_info_map: std.StringHashMapUnmanaged([]FetchInfo) = .empty;
     errdefer freeFetchInfoMap(allocator, &fetch_info_map);
 
     if (root.get("fetch_info")) |fetch_info_val| {
@@ -222,7 +222,7 @@ fn parseReconstruction(allocator: Allocator, body: []const u8) !ReconstructionRe
                 };
             }
 
-            try fetch_info_map.put(xorb_hash_key, fetch_infos);
+            try fetch_info_map.put(allocator, xorb_hash_key, fetch_infos);
         }
     }
 
