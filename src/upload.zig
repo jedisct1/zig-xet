@@ -22,7 +22,6 @@ pub const UploadPlan = struct {
     allocator: Allocator,
     file_hash: hashing.Hash,
     sha256: [32]u8,
-    total_size: usize,
     /// The chunks point into the data given to planUpload, so keep that data around as long as the plan.
     xorbs: []xorb.XorbBuilder,
     xorb_hashes: []hashing.Hash,
@@ -82,15 +81,16 @@ pub fn planUpload(
         if (entry.found_existing) continue;
 
         const chunk_data = data[chunk.start..chunk.end];
-        if (xorbs.items.len == 0 or !try xorbs.items[xorbs.items.len - 1].addHashedChunk(hash, chunk_data)) {
-            try xorbs.append(allocator, .init(allocator));
-            const added = try xorbs.items[xorbs.items.len - 1].addHashedChunk(hash, chunk_data);
+        const xorb_full = if (xorbs.lastPtr()) |current| !try current.addHashedChunk(hash, chunk_data) else true;
+        if (xorb_full) {
+            const fresh = try xorbs.addOne(allocator);
+            fresh.* = .init(allocator);
+            const added = try fresh.addHashedChunk(hash, chunk_data);
             std.debug.assert(added);
         }
-        const current = &xorbs.items[xorbs.items.len - 1];
         entry.value_ptr.* = .{
             .xorb_index = @intCast(xorbs.items.len - 1),
-            .chunk_index = @intCast(current.chunks.items.len - 1),
+            .chunk_index = @intCast(xorbs.lastPtr().?.chunks.items.len - 1),
         };
     }
 
@@ -106,7 +106,6 @@ pub fn planUpload(
         .allocator = allocator,
         .file_hash = file_hash,
         .sha256 = sha256,
-        .total_size = data.len,
         .xorbs = owned_xorbs,
         .xorb_hashes = xorb_hashes,
         .shard = shard_data,
@@ -129,23 +128,15 @@ fn buildShard(
     // Consecutive chunks stored next to each other in the same xorb share one term.
     var terms: std.ArrayList(shard.FileDataSequenceEntry) = .empty;
     defer terms.deinit(allocator);
-    var verification: std.ArrayList(hashing.Hash) = .empty;
-    defer verification.deinit(allocator);
-
     var term_xorb: u32 = undefined;
-    var term_first_chunk: usize = 0;
-    for (chunks, chunk_hashes, 0..) |chunk, hash, i| {
+    for (chunks, chunk_hashes) |chunk, hash| {
         const location = locations.get(hash).?;
-        if (terms.items.len > 0 and location.xorb_index == term_xorb and
-            location.chunk_index == terms.items[terms.items.len - 1].chunk_index_end)
-        {
-            const term = &terms.items[terms.items.len - 1];
-            term.chunk_index_end += 1;
-            term.unpacked_segment_size += @intCast(chunk.size());
-            continue;
-        }
-        if (terms.items.len > 0) {
-            try verification.append(allocator, shard.computeVerificationHash(chunk_hashes[term_first_chunk..i]));
+        if (terms.lastPtr()) |term| {
+            if (location.xorb_index == term_xorb and location.chunk_index == term.chunk_index_end) {
+                term.chunk_index_end += 1;
+                term.unpacked_segment_size += @intCast(chunk.size());
+                continue;
+            }
         }
         try terms.append(allocator, .{
             .xorb_hash = xorb_hashes[location.xorb_index],
@@ -155,21 +146,23 @@ fn buildShard(
             .chunk_index_end = location.chunk_index + 1,
         });
         term_xorb = location.xorb_index;
-        term_first_chunk = i;
     }
-    if (terms.items.len > 0) {
-        try verification.append(allocator, shard.computeVerificationHash(chunk_hashes[term_first_chunk..]));
+
+    const verification = try allocator.alloc(hashing.Hash, terms.items.len);
+    defer allocator.free(verification);
+    var term_start: usize = 0;
+    for (terms.items, verification) |term, *range_hash| {
+        const term_chunks = chunk_hashes[term_start..][0 .. term.chunk_index_end - term.chunk_index_start];
+        range_hash.* = shard.computeVerificationHash(term_chunks);
+        term_start += term_chunks.len;
     }
 
     try builder.addFile(.{
         .file_hash = file_hash,
         .entries = terms.items,
-        .verification = verification.items,
+        .verification = verification,
         .sha256 = sha256,
     });
-
-    // The first chunk of a file can always be looked up in the global index, the others only if their hash allows it.
-    const first_chunk: ?ChunkLocation = if (chunk_hashes.len > 0) locations.get(chunk_hashes[0]).? else null;
 
     for (xorbs, xorb_hashes, 0..) |*xorb_builder, xorb_hash, xorb_index| {
         const entries = try allocator.alloc(shard.CasChunkSequenceEntry, xorb_builder.chunks.items.len);
@@ -177,14 +170,12 @@ fn buildShard(
 
         var byte_offset: u32 = 0;
         for (xorb_builder.chunks.items, entries, 0..) |chunk, *entry, chunk_index| {
-            const starts_file = if (first_chunk) |first|
-                first.xorb_index == xorb_index and first.chunk_index == chunk_index
-            else
-                false;
+            const starts_file = xorb_index == 0 and chunk_index == 0; // planUpload stores the file's first chunk first
             entry.* = .{
                 .chunk_hash = chunk.hash,
                 .byte_range_start = byte_offset,
                 .unpacked_segment_size = @intCast(chunk.data.len),
+                // A file's first chunk always goes to the global index, the others only if their hash allows it.
                 .flags = if (starts_file or hashing.isGlobalDedupEligible(chunk.hash)) constants.mdb_chunk_flag_global_dedup else 0,
                 .reserved = 0,
             };
@@ -238,7 +229,7 @@ pub fn uploadDataWithOptions(
         .file_hash = plan.file_hash,
         .file_hash_hex = hashing.hashToHex(plan.file_hash),
         .sha256 = plan.sha256,
-        .total_size = plan.total_size,
+        .total_size = data.len,
     };
 }
 
