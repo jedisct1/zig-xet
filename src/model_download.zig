@@ -135,6 +135,7 @@ pub fn listFiles(
         "https://huggingface.co/api/{s}s/{s}/tree/{s}?recursive=true",
         .{ repo_type, repo_id, revision },
     );
+    errdefer if (next_url) |url| allocator.free(url);
 
     while (next_url) |url| {
         defer allocator.free(url);
@@ -164,33 +165,27 @@ pub fn listFiles(
         const body = try cas_client.readBodyDecompressing(&response, allocator, 8 * 1024 * 1024);
         defer allocator.free(body);
 
-        const parsed = try std.json.parseFromSlice(
-            std.json.Value,
-            allocator,
-            body,
-            .{},
-        );
+        const TreeEntry = struct {
+            type: ?[]const u8 = null,
+            path: ?[]const u8 = null,
+            size: u64 = 0,
+            xetHash: ?[]const u8 = null,
+        };
+        const parsed = try cas_client.parseJson([]const TreeEntry, allocator, body);
         defer parsed.deinit();
 
-        for (parsed.value.array.items) |item| {
-            const obj = item.object;
-            const file_type = obj.get("type") orelse continue;
-            if (!std.mem.eql(u8, file_type.string, "file")) continue;
+        for (parsed.value) |entry| {
+            if (!std.mem.eql(u8, entry.type orelse continue, "file")) continue;
 
-            const path_val = obj.get("path") orelse continue;
-            const path = try allocator.dupe(u8, path_val.string);
+            const path = try allocator.dupe(u8, entry.path orelse continue);
             errdefer allocator.free(path);
 
-            const size: u64 = if (obj.get("size")) |s| @intCast(s.integer) else 0;
-
-            const xet_hash: ?[]const u8 = if (obj.get("xetHash")) |h|
-                try allocator.dupe(u8, h.string)
-            else
-                null;
+            const xet_hash: ?[]const u8 = if (entry.xetHash) |h| try allocator.dupe(u8, h) else null;
+            errdefer if (xet_hash) |h| allocator.free(h);
 
             try files.append(allocator, .{
                 .path = path,
-                .size = size,
+                .size = entry.size,
                 .xet_hash = xet_hash,
                 .allocator = allocator,
             });
@@ -255,16 +250,9 @@ pub fn getFileXetHash(
     return error.NoXetHash;
 }
 
-/// Result from XET token exchange with Hugging Face Hub
-const XetTokenResult = struct {
-    access_token: []const u8,
-    cas_url: []const u8,
-    exp: i64,
-    json_parsed: std.json.Parsed(std.json.Value),
-
-    pub fn deinit(self: *XetTokenResult) void {
-        self.json_parsed.deinit();
-    }
+const XetToken = struct {
+    accessToken: []const u8,
+    casUrl: []const u8,
 };
 
 /// Request XET access token from Hugging Face Hub
@@ -274,7 +262,7 @@ fn requestXetToken(
     environ: std.process.Environ,
     config: DownloadConfig,
     hf_token: []const u8,
-) !XetTokenResult {
+) !std.json.Parsed(XetToken) {
     const token_url = try std.fmt.allocPrint(
         allocator,
         "https://huggingface.co/api/{s}s/{s}/xet-read-token/{s}",
@@ -308,22 +296,7 @@ fn requestXetToken(
     const token_body = try cas_client.readBodyDecompressing(&response, allocator, 10 * 1024);
     defer allocator.free(token_body);
 
-    const parsed = try std.json.parseFromSlice(
-        std.json.Value,
-        allocator,
-        token_body,
-        .{},
-    );
-    errdefer parsed.deinit();
-
-    const root = parsed.value.object;
-
-    return .{
-        .access_token = root.get("accessToken").?.string,
-        .cas_url = root.get("casUrl").?.string,
-        .exp = root.get("exp").?.integer,
-        .json_parsed = parsed,
-    };
+    return cas_client.parseJson(XetToken, allocator, token_body);
 }
 
 /// Download a model from Hugging Face and write it to a file
@@ -394,7 +367,7 @@ pub fn downloadModelToWriter(
     const hf_token = try OwnedToken.init(allocator, environ, config.hf_token);
     defer hf_token.deinit();
 
-    var xet_token = try requestXetToken(allocator, io, environ, config, hf_token.value);
+    const xet_token = try requestXetToken(allocator, io, environ, config, hf_token.value);
     defer xet_token.deinit();
 
     const file_hash = try hashing.hexToHash(config.file_hash_hex);
@@ -403,8 +376,8 @@ pub fn downloadModelToWriter(
         allocator,
         io,
         environ,
-        xet_token.cas_url,
-        xet_token.access_token,
+        xet_token.value.casUrl,
+        xet_token.value.accessToken,
     );
     defer cas.deinit();
 
@@ -434,7 +407,7 @@ pub fn downloadModelToWriterParallel(
     const hf_token = try OwnedToken.init(allocator, environ, config.hf_token);
     defer hf_token.deinit();
 
-    var xet_token = try requestXetToken(allocator, io, environ, config, hf_token.value);
+    const xet_token = try requestXetToken(allocator, io, environ, config, hf_token.value);
     defer xet_token.deinit();
 
     const file_hash = try hashing.hexToHash(config.file_hash_hex);
@@ -443,8 +416,8 @@ pub fn downloadModelToWriterParallel(
         allocator,
         io,
         environ,
-        xet_token.cas_url,
-        xet_token.access_token,
+        xet_token.value.casUrl,
+        xet_token.value.accessToken,
     );
     defer cas.deinit();
 
@@ -513,7 +486,7 @@ pub fn downloadModel(
     const hf_token = try OwnedToken.init(allocator, environ, config.hf_token);
     defer hf_token.deinit();
 
-    var xet_token = try requestXetToken(allocator, io, environ, config, hf_token.value);
+    const xet_token = try requestXetToken(allocator, io, environ, config, hf_token.value);
     defer xet_token.deinit();
 
     const file_hash = try hashing.hexToHash(config.file_hash_hex);
@@ -522,8 +495,8 @@ pub fn downloadModel(
         allocator,
         io,
         environ,
-        xet_token.cas_url,
-        xet_token.access_token,
+        xet_token.value.casUrl,
+        xet_token.value.accessToken,
     );
     defer cas.deinit();
 
