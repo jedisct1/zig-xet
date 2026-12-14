@@ -38,7 +38,8 @@ const ChunkFetchContext = struct {
     first_error: *?anyerror,
     error_mutex: *std.Io.Mutex,
     progress: ?ProgressCallback,
-    completed_bytes: *std.atomic.Value(u64),
+    /// Guarded by progress_mutex.
+    completed_bytes: *u64,
     total_bytes: u64,
     progress_mutex: *std.Io.Mutex,
 };
@@ -66,10 +67,10 @@ fn processChunk(ctx: *ChunkFetchContext) void {
     }
 
     if (ctx.progress) |p| {
-        _ = ctx.completed_bytes.fetchAdd(chunk_len, .monotonic);
         ctx.progress_mutex.lockUncancelable(ctx.io);
         defer ctx.progress_mutex.unlock(ctx.io);
-        p.report(ctx.completed_bytes.load(.monotonic), ctx.total_bytes);
+        ctx.completed_bytes.* += chunk_len;
+        p.report(ctx.completed_bytes.*, ctx.total_bytes);
     }
 }
 
@@ -151,7 +152,7 @@ pub const ParallelFetcher = struct {
 
         var total_bytes: u64 = 0;
         for (terms) |term| total_bytes += term.unpacked_length;
-        var completed_bytes = std.atomic.Value(u64).init(0);
+        var completed_bytes: u64 = 0;
         var progress_mutex: std.Io.Mutex = .init;
         if (progress) |p| p.report(0, total_bytes);
 

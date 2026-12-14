@@ -114,23 +114,14 @@ pub fn main(init: std.process.Init) !void {
     try stdout.print("Reading file...\n", .{});
     try stdout.flush();
 
-    const file = std.Io.Dir.openFile(.cwd(), io, path, .{}) catch |err| {
-        try stderr.print("Error: Cannot open file '{s}': {}\n", .{ path, err });
+    const file_data = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited) catch |err| {
+        try stderr.print("Error: Cannot read file '{s}': {}\n", .{ path, err });
         return err;
     };
-    defer file.close(io);
-    const stat = try file.stat(io);
+    defer allocator.free(file_data);
 
-    const data = try allocator.alloc(u8, stat.size);
-    defer allocator.free(data);
-
-    var reader_buffer: [64 * 1024]u8 = undefined;
-    var file_reader = std.Io.File.Reader.init(file, io, &reader_buffer);
-    const total_read = try file_reader.interface.readSliceShort(data);
-
-    const file_data = data[0..total_read];
-    const size_mb = @as(f64, @floatFromInt(total_read)) / (1024.0 * 1024.0);
-    try stdout.print("File size: {d} bytes ({d:.2} MB)\n\n", .{ total_read, size_mb });
+    const size_mb = @as(f64, @floatFromInt(file_data.len)) / (1024.0 * 1024.0);
+    try stdout.print("File size: {d} bytes ({d:.2} MB)\n\n", .{ file_data.len, size_mb });
     try stdout.flush();
 
     try stdout.print("Ensuring bucket exists...\n", .{});
