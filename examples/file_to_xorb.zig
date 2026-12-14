@@ -50,7 +50,6 @@ const XorbCreator = struct {
     chunk_dedup: std.AutoHashMapUnmanaged(xet.hashing.Hash, ChunkLocation),
     xorbs: std.ArrayList(XorbInfo),
     current_builder: ?*xet.xorb.XorbBuilder,
-    current_chunk_count: u32,
     all_merkle_nodes: std.ArrayList(xet.hashing.MerkleNode),
     chunk_data_copies: std.ArrayList([]u8),
 
@@ -70,7 +69,6 @@ const XorbCreator = struct {
             .chunk_dedup = .empty,
             .xorbs = .empty,
             .current_builder = null,
-            .current_chunk_count = 0,
             .all_merkle_nodes = .empty,
             .chunk_data_copies = .empty,
         };
@@ -97,20 +95,19 @@ const XorbCreator = struct {
         const builder = try self.allocator.create(xet.xorb.XorbBuilder);
         builder.* = xet.xorb.XorbBuilder.init(self.allocator);
         self.current_builder = builder;
-        self.current_chunk_count = 0;
     }
 
     fn finalizeCurrentXorb(self: *XorbCreator) !void {
         if (self.current_builder) |builder| {
             if (builder.chunks.items.len > 0) {
-                const serialized = try builder.serialize(self.compression_type);
+                const serialized = try builder.serialize(self.compression_type, .stored);
                 errdefer self.allocator.free(serialized);
                 const xorb_hash = try builder.computeHash();
 
                 try self.xorbs.append(self.allocator, .{
                     .hash = xorb_hash,
                     .serialized = serialized,
-                    .chunk_count = self.current_chunk_count,
+                    .chunk_count = @intCast(builder.chunks.items.len),
                 });
             }
 
@@ -150,9 +147,8 @@ const XorbCreator = struct {
 
         const location = ChunkLocation{
             .xorb_index = @intCast(self.xorbs.items.len),
-            .chunk_index = self.current_chunk_count,
+            .chunk_index = @intCast(self.current_builder.?.chunks.items.len - 1),
         };
-        self.current_chunk_count += 1;
 
         try self.chunk_dedup.put(self.allocator, chunk_hash, location);
 

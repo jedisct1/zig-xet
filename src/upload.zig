@@ -219,7 +219,7 @@ pub fn uploadDataWithOptions(
     defer plan.deinit();
 
     for (plan.xorbs, plan.xorb_hashes) |*builder, xorb_hash| {
-        const serialized = try builder.serialize(compression_type);
+        const serialized = try builder.serialize(compression_type, .upload);
         defer allocator.free(serialized);
         _ = try cas.uploadXorb(xorb_hash, serialized);
     }

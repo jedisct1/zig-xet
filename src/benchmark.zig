@@ -215,7 +215,7 @@ pub fn benchmarkXorbSerialization(allocator: std.mem.Allocator, io: Io) !Benchma
 
     const start = Io.Clock.Timestamp.now(io, .boot);
 
-    const serialized = try builder.serialize(.none);
+    const serialized = try builder.serialize(.none, .upload);
     defer allocator.free(serialized);
 
     const duration = elapsedNs(start, io);

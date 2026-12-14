@@ -1,7 +1,9 @@
 //! Xorb chunk data: each chunk is an 8-byte header followed by its payload.
 //! Header: version(1) + compressed_size(3) + compression_type(1) + uncompressed_size(3)
 //!
-//! Clients upload xorbs in this form, without the footer the server adds, and ranged downloads return it too.
+//! Clients upload xorbs in this form, and ranged downloads return it too.
+//!
+//! Stored xorbs also end with a footer listing the chunk hashes and boundaries, then the footer length as a u32.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -48,8 +50,36 @@ pub const ChunkHeader = extern struct {
 pub const Chunk = struct {
     hash: hashing.Hash,
     data: []const u8,
-    index: u32,
 };
+
+pub const Form = enum {
+    /// Followed by the footer, the way the server stores xorbs.
+    stored,
+    /// Just the chunks, the way xorbs are uploaded.
+    upload,
+};
+
+const footer_ident = "XETBLOB";
+const footer_version = 1;
+const hashes_ident = "XBLBHSH";
+const hashes_version = 0;
+const boundaries_ident = "XBLBBND";
+const boundaries_version = 1;
+
+const section_header_size = hashes_ident.len + 1 + 4;
+const footer_trailer_size = 3 * 4 + 16;
+
+fn boundariesOffsetFromEnd(chunk_count: usize) usize {
+    return section_header_size + 2 * 4 * chunk_count + footer_trailer_size;
+}
+
+fn hashesOffsetFromEnd(chunk_count: usize) usize {
+    return section_header_size + @sizeOf(hashing.Hash) * chunk_count + boundariesOffsetFromEnd(chunk_count);
+}
+
+fn footerSize(chunk_count: usize) usize {
+    return footer_ident.len + 1 + @sizeOf(hashing.Hash) + hashesOffsetFromEnd(chunk_count);
+}
 
 pub const XorbBuilder = struct {
     allocator: std.mem.Allocator,
@@ -82,20 +112,22 @@ pub const XorbBuilder = struct {
             return false;
         }
 
-        try self.chunks.append(self.allocator, .{
-            .hash = hash,
-            .data = data,
-            .index = @intCast(self.chunks.items.len),
-        });
+        try self.chunks.append(self.allocator, .{ .hash = hash, .data = data });
         self.total_size += data.len;
         return true;
     }
 
-    pub fn serialize(self: *XorbBuilder, compression_type: constants.CompressionType) ![]u8 {
-        var buffer: std.ArrayList(u8) = .empty;
-        errdefer buffer.deinit(self.allocator);
+    pub fn write(
+        self: *XorbBuilder,
+        writer: *std.Io.Writer,
+        compression_type: constants.CompressionType,
+        form: Form,
+    ) !void {
+        const chunk_ends = try self.allocator.alloc(u32, if (form == .stored) self.chunks.items.len else 0);
+        defer self.allocator.free(chunk_ends);
 
-        for (self.chunks.items) |chunk| {
+        var chunk_end: usize = 0;
+        for (self.chunks.items, 0..) |chunk, i| {
             const compressed = try compression.compress(self.allocator, chunk.data, compression_type);
             defer self.allocator.free(compressed.data);
 
@@ -105,12 +137,51 @@ pub const XorbBuilder = struct {
                 @intCast(compressed.data.len),
                 @intCast(chunk.data.len),
             );
+            try writer.writeStruct(header, .little);
+            try writer.writeAll(compressed.data);
+            chunk_end += @sizeOf(ChunkHeader) + compressed.data.len;
+            if (form == .stored) chunk_ends[i] = @intCast(chunk_end);
+        }
+        if (form == .upload) return;
 
-            try buffer.appendSlice(self.allocator, std.mem.asBytes(&header));
-            try buffer.appendSlice(self.allocator, compressed.data);
+        const chunk_count: u32 = @intCast(self.chunks.items.len);
+        try writer.writeAll(footer_ident);
+        try writer.writeByte(footer_version);
+        try writer.writeAll(&try self.computeHash());
+
+        try writer.writeAll(hashes_ident);
+        try writer.writeByte(hashes_version);
+        try writer.writeInt(u32, chunk_count, .little);
+        for (self.chunks.items) |chunk| try writer.writeAll(&chunk.hash);
+
+        try writer.writeAll(boundaries_ident);
+        try writer.writeByte(boundaries_version);
+        try writer.writeInt(u32, chunk_count, .little);
+        try writer.writeSliceEndian(u32, chunk_ends, .little);
+        var unpacked_end: u32 = 0;
+        for (self.chunks.items) |chunk| {
+            unpacked_end += @intCast(chunk.data.len);
+            try writer.writeInt(u32, unpacked_end, .little);
         }
 
-        return buffer.toOwnedSlice(self.allocator);
+        try writer.writeInt(u32, chunk_count, .little);
+        try writer.writeInt(u32, @intCast(hashesOffsetFromEnd(chunk_count)), .little);
+        try writer.writeInt(u32, @intCast(boundariesOffsetFromEnd(chunk_count)), .little);
+        try writer.splatByteAll(0, 16); // optional uniqueness nonce, then reserved bytes
+
+        try writer.writeInt(u32, @intCast(footerSize(chunk_count)), .little);
+    }
+
+    pub fn serialize(self: *XorbBuilder, compression_type: constants.CompressionType, form: Form) ![]u8 {
+        const chunk_count = self.chunks.items.len;
+        const footer_size = if (form == .stored) footerSize(chunk_count) + 4 else 0;
+        var out: std.Io.Writer.Allocating = try .initCapacity(self.allocator, self.total_size + chunk_count * @sizeOf(ChunkHeader) + footer_size);
+        defer out.deinit();
+        self.write(&out.writer, compression_type, form) catch |err| return switch (err) {
+            error.WriteFailed => error.OutOfMemory,
+            else => |e| e,
+        };
+        return out.toOwnedSlice();
     }
 
     pub fn computeHash(self: *XorbBuilder) !hashing.Hash {
@@ -127,6 +198,90 @@ pub const XorbBuilder = struct {
         }
 
         return hashing.buildMerkleTree(self.allocator, nodes);
+    }
+};
+
+/// The footer of a stored xorb.
+/// Everything points into the xorb data.
+pub const Footer = struct {
+    xorb_hash: hashing.Hash,
+    chunk_hashes: []const hashing.Hash,
+    /// Where each chunk ends in the chunk data, headers included, as little-endian u32s.
+    chunk_ends: []const u8,
+    /// Where each chunk ends once decompressed, as little-endian u32s.
+    unpacked_ends: []const u8,
+
+    /// Parse a footer on its own, without the length that follows it.
+    pub fn parse(bytes: []const u8) !Footer {
+        var reader: std.Io.Reader = .fixed(bytes);
+
+        if (!std.mem.eql(u8, try reader.takeArray(footer_ident.len), footer_ident)) return error.CorruptXorbFooter;
+        if (try reader.takeByte() != footer_version) return error.UnsupportedVersion;
+        const xorb_hash = (try reader.takeArray(@sizeOf(hashing.Hash))).*;
+
+        if (!std.mem.eql(u8, try reader.takeArray(hashes_ident.len), hashes_ident)) return error.CorruptXorbFooter;
+        if (try reader.takeByte() != hashes_version) return error.UnsupportedVersion;
+        const chunk_count = try reader.takeInt(u32, .little);
+        if (chunk_count > constants.max_xorb_chunks) return error.CorruptXorbFooter;
+        const chunk_hashes = try reader.take(@sizeOf(hashing.Hash) * chunk_count);
+
+        if (!std.mem.eql(u8, try reader.takeArray(boundaries_ident.len), boundaries_ident)) return error.CorruptXorbFooter;
+        if (try reader.takeByte() != boundaries_version) return error.UnsupportedVersion;
+        if (try reader.takeInt(u32, .little) != chunk_count) return error.CorruptXorbFooter;
+        const chunk_ends = try reader.take(4 * chunk_count);
+        const unpacked_ends = try reader.take(4 * chunk_count);
+
+        if (try reader.takeInt(u32, .little) != chunk_count or
+            try reader.takeInt(u32, .little) != hashesOffsetFromEnd(chunk_count) or
+            try reader.takeInt(u32, .little) != boundariesOffsetFromEnd(chunk_count))
+        {
+            return error.CorruptXorbFooter;
+        }
+        _ = try reader.take(16); // optional uniqueness nonce, then reserved bytes
+        if (reader.bufferedLen() != 0) return error.CorruptXorbFooter;
+
+        return .{
+            .xorb_hash = xorb_hash,
+            .chunk_hashes = std.mem.bytesAsSlice(hashing.Hash, chunk_hashes),
+            .chunk_ends = chunk_ends,
+            .unpacked_ends = unpacked_ends,
+        };
+    }
+
+    pub fn chunkEnd(self: Footer, index: usize) u32 {
+        return std.mem.readInt(u32, self.chunk_ends[index * 4 ..][0..4], .little);
+    }
+
+    pub fn unpackedEnd(self: Footer, index: usize) u32 {
+        return std.mem.readInt(u32, self.unpacked_ends[index * 4 ..][0..4], .little);
+    }
+};
+
+pub const StoredXorb = struct {
+    chunk_data: []const u8,
+    footer: Footer,
+
+    /// Split a stored xorb into its chunk data and footer, and check that the footer describes that data.
+    pub fn parse(data: []const u8) !StoredXorb {
+        if (data.len < 4) return error.TruncatedXorb;
+        const footer_size = std.mem.readInt(u32, data[data.len - 4 ..][0..4], .little);
+        if (footer_size > data.len - 4) return error.TruncatedXorb;
+        const chunk_data = data[0 .. data.len - 4 - footer_size];
+        const footer = Footer.parse(data[chunk_data.len..][0..footer_size]) catch |err| return switch (err) {
+            error.EndOfStream, error.ReadFailed => error.CorruptXorbFooter,
+            else => |e| e,
+        };
+
+        var reader = XorbReader.init(.failing, chunk_data); // only headers are read, so it never allocates
+        var unpacked_end: usize = 0;
+        for (0..footer.chunk_hashes.len) |i| {
+            const chunk = try reader.nextRawChunk() orelse return error.CorruptXorbFooter;
+            unpacked_end += chunk.uncompressed_size;
+            if (reader.position != footer.chunkEnd(i) or unpacked_end != footer.unpackedEnd(i)) return error.CorruptXorbFooter;
+        }
+        if (reader.position != chunk_data.len) return error.CorruptXorbFooter;
+
+        return .{ .chunk_data = chunk_data, .footer = footer };
     }
 };
 
@@ -252,7 +407,7 @@ test "xorb serialization and deserialization" {
     _ = try builder.addChunk("Second chunk");
     _ = try builder.addChunk("Third chunk");
 
-    const serialized = try builder.serialize(.none);
+    const serialized = try builder.serialize(.none, .upload);
     defer allocator.free(serialized);
 
     var reader = XorbReader.init(allocator, serialized);
@@ -295,7 +450,7 @@ test "xorb get chunk by index" {
     _ = try builder.addChunk("Chunk 1");
     _ = try builder.addChunk("Chunk 2");
 
-    const serialized = try builder.serialize(.none);
+    const serialized = try builder.serialize(.none, .upload);
     defer allocator.free(serialized);
 
     var reader = XorbReader.init(allocator, serialized);
@@ -375,7 +530,7 @@ test "xorb reader extracts a chunk range of the expected size" {
     defer builder.deinit();
     for ([_][]const u8{ "Chunk 0", "Chunk 1", "Chunk 2", "Chunk 3" }) |chunk| _ = try builder.addChunk(chunk);
 
-    const serialized = try builder.serialize(.none);
+    const serialized = try builder.serialize(.none, .upload);
     defer allocator.free(serialized);
     var reader = XorbReader.init(allocator, serialized);
 
@@ -390,4 +545,82 @@ test "xorb reader extracts a chunk range of the expected size" {
     try std.testing.expectError(error.RangeOutOfBounds, reader.extractChunkRange(0, 10, 70));
     try std.testing.expectError(error.SizeMismatch, reader.extractChunkRange(1, 3, 13));
     try std.testing.expectError(error.SizeMismatch, reader.extractChunkRange(1, 3, 15));
+}
+
+test "stored xorb matches the reference implementation" {
+    const allocator = std.testing.allocator;
+    var pattern: [5120]u8 = undefined;
+    for (&pattern, 0..) |*byte, i| byte.* = @truncate(i);
+    const zeros: [9000]u8 = @splat(0);
+
+    var builder = XorbBuilder.init(allocator);
+    defer builder.deinit();
+    for ([_][]const u8{ "hello world", &pattern, &zeros }) |chunk| _ = try builder.addChunk(chunk);
+
+    const stored = try builder.serialize(.none, .stored);
+    defer allocator.free(stored);
+
+    // serialize_xorb() from the Python reference implementation gives these bytes for the same chunks.
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(stored, &digest, .{});
+    try std.testing.expectEqualStrings(
+        "9fd740c164fbfa586ced24420b3e747513a9c70d7f70b6e6e40e3546a8a60939",
+        &std.fmt.bytesToHex(digest, .lower),
+    );
+
+    const parsed = try StoredXorb.parse(stored);
+    const chunk_data = try builder.serialize(.none, .upload);
+    defer allocator.free(chunk_data);
+    try std.testing.expectEqualSlices(u8, chunk_data, parsed.chunk_data);
+    try std.testing.expectEqualSlices(u8, &try builder.computeHash(), &parsed.footer.xorb_hash);
+    try std.testing.expectEqual(3, parsed.footer.chunk_hashes.len);
+    try std.testing.expectEqualSlices(u8, &builder.chunks.items[1].hash, &parsed.footer.chunk_hashes[1]);
+    try std.testing.expectEqual(8 + 11 + 8 + 5120, parsed.footer.chunkEnd(1));
+    try std.testing.expectEqual(11 + 5120 + 9000, parsed.footer.unpackedEnd(2));
+
+    var reader = XorbReader.init(allocator, parsed.chunk_data);
+    const first = try reader.extractChunkRange(0, 1, 11);
+    defer allocator.free(first);
+    try std.testing.expectEqualStrings("hello world", first);
+}
+
+test "stored xorb parser rejects footers that don't add up" {
+    const allocator = std.testing.allocator;
+    var builder = XorbBuilder.init(allocator);
+    defer builder.deinit();
+    _ = try builder.addChunk("Chunk 0");
+    _ = try builder.addChunk("Chunk 1");
+
+    const stored = try builder.serialize(.lz4, .stored);
+    defer allocator.free(stored);
+    const copy = try allocator.dupe(u8, stored);
+    defer allocator.free(copy);
+
+    const footer_end = stored.len - 4;
+    const footer_start = footer_end - std.mem.readInt(u32, stored[footer_end..][0..4], .little);
+
+    // Readers ignore the nonce.
+    copy[footer_end - 16] ^= 0xff;
+    _ = try StoredXorb.parse(copy);
+    @memcpy(copy, stored);
+
+    copy[footer_start] ^= 1;
+    try std.testing.expectError(error.CorruptXorbFooter, StoredXorb.parse(copy));
+    @memcpy(copy, stored);
+
+    copy[footer_start + 7] = 0;
+    try std.testing.expectError(error.UnsupportedVersion, StoredXorb.parse(copy));
+    @memcpy(copy, stored);
+
+    // Boundaries that don't match the chunk headers, packed or unpacked.
+    const chunk_ends = footer_start + footer_ident.len + 1 + 32 + section_header_size + 2 * 32 + section_header_size;
+    for ([_]usize{ chunk_ends, chunk_ends + 2 * 4 }) |offset| {
+        const first_end = copy[offset..][0..4];
+        std.mem.writeInt(u32, first_end, std.mem.readInt(u32, first_end, .little) + 1, .little);
+        try std.testing.expectError(error.CorruptXorbFooter, StoredXorb.parse(copy));
+        @memcpy(copy, stored);
+    }
+
+    std.mem.writeInt(u32, copy[footer_end..][0..4], @intCast(copy.len), .little);
+    try std.testing.expectError(error.TruncatedXorb, StoredXorb.parse(copy));
 }

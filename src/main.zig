@@ -66,7 +66,7 @@ pub fn main() !void {
     _ = try builder.addChunk("Second chunk in xorb");
     _ = try builder.addChunk("Third chunk in xorb");
 
-    const xorb_data = try builder.serialize(.none);
+    const xorb_data = try builder.serialize(.none, .upload);
     defer allocator.free(xorb_data);
 
     const xorb_hash = try builder.computeHash();
