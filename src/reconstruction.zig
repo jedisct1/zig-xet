@@ -105,22 +105,27 @@ pub const FileReconstructor = if (has_network) struct {
         return result;
     }
 
-    /// Reconstruct a range of bytes from a file
-    /// Returns data for the specified byte range [start, end) (end is exclusive)
+    /// Return bytes [start, end) of a file.
+    /// A range that runs past the end of the file stops there, and a start past the end fails with RangeNotSatisfiable.
     pub fn reconstructRange(
         self: *FileReconstructor,
         file_hash: [32]u8,
         start: u64,
         end: u64,
     ) ![]u8 {
+        if (start >= end) return self.allocator.alloc(u8, 0);
+
         var recon = try self.cas.getReconstruction(
             file_hash,
             .{ .start = start, .end = end - 1 },
         );
         defer recon.deinit();
 
-        const size_u64 = end - start;
-        const result_len = std.math.cast(usize, size_u64) orelse return error.RangeTooLarge;
+        // Only allocate what the file actually has, not what was asked for.
+        var available: u64 = 0;
+        for (recon.terms) |term| available += term.unpacked_length;
+        available -|= recon.offset_into_first_range;
+        const result_len = std.math.cast(usize, @min(end - start, available)) orelse return error.RangeTooLarge;
         const result = try self.allocator.alloc(u8, result_len);
         errdefer self.allocator.free(result);
 
