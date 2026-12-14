@@ -252,7 +252,7 @@ pub fn fetchUrl(
     var extra_headers_count: usize = 0;
 
     if (byte_range) |r| {
-        if (r.start > r.end) return error.InvalidRange;
+        if (r.start > r.end or r.end == std.math.maxInt(u64)) return error.InvalidRange;
         const range_header = try std.fmt.bufPrint(&range_header_buf, "bytes={d}-{d}", .{ r.start, r.end });
         extra_headers_storage[0] = .{ .name = "Range", .value = range_header };
         extra_headers_count = 1;
