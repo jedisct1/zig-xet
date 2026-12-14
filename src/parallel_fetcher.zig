@@ -7,7 +7,6 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const cas_client = @import("cas_client.zig");
 const http_proxy = @import("http_proxy.zig");
-const xorb = @import("xorb.zig");
 const hashing = @import("hashing.zig");
 const ProgressCallback = @import("progress.zig").ProgressCallback;
 
@@ -29,7 +28,6 @@ const ChunkFetchContext = struct {
     io: std.Io,
     http_client: *http_proxy.Client,
     term: cas_client.ReconstructionTerm,
-    fetch_info: []cas_client.FetchInfo,
     index: usize,
     compute_hashes: bool,
     results: []?ChunkResult,
@@ -48,7 +46,7 @@ const ChunkFetchContext = struct {
 fn processChunk(ctx: *ChunkFetchContext) void {
     if (ctx.error_occurred.load(.acquire)) return;
 
-    const result = processChunkInner(ctx) catch |err| {
+    const chunk_data = cas_client.fetchTerm(ctx.allocator, ctx.http_client, ctx.term) catch |err| {
         ctx.error_mutex.lockUncancelable(ctx.io);
         defer ctx.error_mutex.unlock(ctx.io);
 
@@ -59,7 +57,12 @@ fn processChunk(ctx: *ChunkFetchContext) void {
         return;
     };
 
-    const chunk_len = result.data.len;
+    const result: ChunkResult = .{
+        .data = chunk_data,
+        .hash = if (ctx.compute_hashes) hashing.computeDataHash(chunk_data) else null,
+        .index = ctx.index,
+        .allocator = ctx.allocator,
+    };
     {
         ctx.mutex.lockUncancelable(ctx.io);
         defer ctx.mutex.unlock(ctx.io);
@@ -69,44 +72,9 @@ fn processChunk(ctx: *ChunkFetchContext) void {
     if (ctx.progress) |p| {
         ctx.progress_mutex.lockUncancelable(ctx.io);
         defer ctx.progress_mutex.unlock(ctx.io);
-        ctx.completed_bytes.* += chunk_len;
+        ctx.completed_bytes.* += chunk_data.len;
         p.report(ctx.completed_bytes.*, ctx.total_bytes);
     }
-}
-
-fn processChunkInner(ctx: *ChunkFetchContext) !ChunkResult {
-    const matching_fetch_info = blk: {
-        for (ctx.fetch_info) |fetch_info| {
-            if (fetch_info.range.start <= ctx.term.range.start and
-                fetch_info.range.end >= ctx.term.range.end)
-            {
-                break :blk fetch_info;
-            }
-        }
-        return error.NoMatchingFetchInfo;
-    };
-
-    const xorb_data = try cas_client.fetchUrl(
-        ctx.allocator,
-        ctx.http_client,
-        matching_fetch_info.url,
-        .{ .start = matching_fetch_info.url_range.start, .end = matching_fetch_info.url_range.end },
-    );
-    defer ctx.allocator.free(xorb_data);
-
-    const local_start = ctx.term.range.start - matching_fetch_info.range.start;
-    const local_end = ctx.term.range.end - matching_fetch_info.range.start;
-
-    var xorb_reader = xorb.XorbReader.init(ctx.allocator, xorb_data);
-    const chunk_data = try xorb_reader.extractChunkRange(local_start, local_end, ctx.term.unpacked_length);
-    errdefer ctx.allocator.free(chunk_data);
-
-    return .{
-        .data = chunk_data,
-        .hash = if (ctx.compute_hashes) hashing.computeDataHash(chunk_data) else null,
-        .index = ctx.index,
-        .allocator = ctx.allocator,
-    };
 }
 
 /// Parallel chunk fetcher using Io.Group
@@ -133,10 +101,10 @@ pub const ParallelFetcher = struct {
     /// progress: Optional callback invoked as chunks finish fetching
     pub fn fetchAll(
         self: *ParallelFetcher,
-        terms: []cas_client.ReconstructionTerm,
-        fetch_info_map: std.StringHashMapUnmanaged([]cas_client.FetchInfo),
+        recon: cas_client.ReconstructionResponse,
         progress: ?ProgressCallback,
     ) ![]ChunkResult {
+        const terms = recon.terms;
         if (terms.len == 0) {
             return &[_]ChunkResult{};
         }
@@ -150,8 +118,7 @@ pub const ParallelFetcher = struct {
         var first_error: ?anyerror = null;
         var error_mutex: std.Io.Mutex = .init;
 
-        var total_bytes: u64 = 0;
-        for (terms) |term| total_bytes += term.unpacked_length;
+        const total_bytes = recon.totalLength();
         var completed_bytes: u64 = 0;
         var progress_mutex: std.Io.Mutex = .init;
         if (progress) |p| p.report(0, total_bytes);
@@ -159,15 +126,12 @@ pub const ParallelFetcher = struct {
         const contexts = try self.allocator.alloc(ChunkFetchContext, terms.len);
         defer self.allocator.free(contexts);
 
-        for (terms, 0..) |term, i| {
-            const fetch_infos = fetch_info_map.get(&hashing.hashToHex(term.hash)) orelse return error.MissingFetchInfo;
-
-            contexts[i] = .{
+        for (terms, contexts, 0..) |term, *ctx, i| {
+            ctx.* = .{
                 .allocator = self.allocator,
                 .io = self.io,
                 .http_client = self.http_client,
                 .term = term,
-                .fetch_info = fetch_infos,
                 .index = i,
                 .compute_hashes = self.compute_hashes,
                 .results = results,
@@ -223,12 +187,11 @@ pub const ParallelFetcher = struct {
     /// progress: Optional callback invoked as chunks finish fetching
     pub fn fetchAndWrite(
         self: *ParallelFetcher,
-        terms: []cas_client.ReconstructionTerm,
-        fetch_info_map: std.StringHashMapUnmanaged([]cas_client.FetchInfo),
+        recon: cas_client.ReconstructionResponse,
         writer: *std.Io.Writer,
         progress: ?ProgressCallback,
     ) !void {
-        const results = try self.fetchAll(terms, fetch_info_map, progress);
+        const results = try self.fetchAll(recon, progress);
         defer {
             for (results) |*result| result.deinit();
             self.allocator.free(results);

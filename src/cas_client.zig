@@ -7,6 +7,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const hashing = @import("hashing.zig");
 const http_proxy = @import("http_proxy.zig");
+const xorb = @import("xorb.zig");
 
 /// Read a full HTTP response body, transparently decompressing gzip/deflate.
 ///
@@ -77,140 +78,121 @@ fn statusToError(status: std.http.Status) CasError {
     };
 }
 
-/// Chunk range within a xorb (start and end indices)
+/// Chunk indices [start, end) within a xorb.
 pub const ChunkRange = struct {
     start: u32,
     end: u32,
 };
 
-/// Reconstruction term - describes a xorb and chunk range needed to reconstruct part of a file
-pub const ReconstructionTerm = struct {
-    /// Xorb hash (32-byte BLAKE3 hash)
-    hash: [32]u8,
-    /// Total unpacked length of data from this term (in bytes)
-    unpacked_length: u32,
-    /// Chunk range within the xorb (start and end chunk indices)
-    range: ChunkRange,
-};
+/// Inclusive byte range, as in an HTTP Range header.
+pub const ByteRange = struct {
+    start: u64,
+    end: u64,
 
-/// Fetch information for downloading xorb ranges
-pub const FetchInfo = struct {
-    /// Chunk range within the xorb
-    range: ChunkRange,
-    /// URL to fetch the xorb range from
-    url: []const u8,
-    /// HTTP byte range (inclusive end)
-    url_range: struct { start: u64, end: u64 },
+    /// The number of bytes in the range, or null if it is reversed or can't be requested.
+    pub fn len(self: ByteRange) ?u64 {
+        if (self.start > self.end or self.end == std.math.maxInt(u64)) return null;
+        return self.end - self.start + 1;
+    }
 
-    allocator: Allocator,
-
-    pub fn deinit(self: *FetchInfo) void {
-        self.allocator.free(self.url);
+    /// Format as the value of a Range header.
+    pub fn format(self: ByteRange, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        try writer.print("bytes={d}-{d}", .{ self.start, self.end });
     }
 };
 
-/// Reconstruction response structure (matches CAS API format)
-pub const ReconstructionResponse = struct {
-    /// Offset into the first range (for range queries)
-    offset_into_first_range: u64,
-    /// List of reconstruction terms
-    terms: []ReconstructionTerm,
-    /// Fetch information for downloading xorbs (map from xorb hash to fetch info)
-    fetch_info: std.StringHashMapUnmanaged([]FetchInfo),
+/// Where to download a range of chunks of a xorb.
+pub const FetchInfo = struct {
+    range: ChunkRange,
+    url: []const u8,
+    url_range: ByteRange,
+};
 
-    allocator: Allocator,
+/// A run of chunks from one xorb, making up part of a file.
+pub const ReconstructionTerm = struct {
+    hash: hashing.Hash,
+    unpacked_length: u32,
+    range: ChunkRange,
+    /// Where to download the chunks from. It covers at least `range`.
+    fetch_info: FetchInfo,
+};
+
+const ReconstructionJson = struct {
+    offset_into_first_range: u64 = 0,
+    terms: []const struct { hash: []const u8, unpacked_length: u32, range: ChunkRange },
+    fetch_info: std.json.ArrayHashMap([]const FetchInfo) = .{},
+};
+
+pub const ReconstructionResponse = struct {
+    /// Bytes to skip at the start of the first term, for range queries.
+    offset_into_first_range: u64,
+    terms: []const ReconstructionTerm,
+    json: std.json.Parsed(ReconstructionJson),
 
     pub fn deinit(self: *ReconstructionResponse) void {
-        self.allocator.free(self.terms);
-        freeFetchInfoMap(self.allocator, &self.fetch_info);
+        self.json.deinit();
+    }
+
+    pub fn totalLength(self: ReconstructionResponse) u64 {
+        var total: u64 = 0;
+        for (self.terms) |term| total += term.unpacked_length;
+        return total;
     }
 };
 
-fn freeFetchInfoMap(allocator: Allocator, map: *std.StringHashMapUnmanaged([]FetchInfo)) void {
-    var iter = map.iterator();
-    while (iter.next()) |entry| {
-        allocator.free(entry.key_ptr.*);
-        for (entry.value_ptr.*) |*info| info.deinit();
-        allocator.free(entry.value_ptr.*);
-    }
-    map.deinit(allocator);
-}
-
-fn parseReconstruction(allocator: Allocator, body: []const u8) !ReconstructionResponse {
-    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{});
-    defer parsed.deinit();
-
-    const root = parsed.value.object;
-
-    const offset_into_first_range: u64 = if (root.get("offset_into_first_range")) |offset_val|
-        @intCast(offset_val.integer)
-    else
-        0;
-
-    const terms_array = root.get("terms").?.array;
-    const terms = try allocator.alloc(ReconstructionTerm, terms_array.items.len);
-    errdefer allocator.free(terms);
-
-    for (terms_array.items, terms) |term_val, *term| {
-        const term_obj = term_val.object;
-        const range_obj = term_obj.get("range").?.object;
-        term.* = .{
-            .hash = hashing.hexToHash(term_obj.get("hash").?.string) catch return error.InvalidResponse,
-            .unpacked_length = @intCast(term_obj.get("unpacked_length").?.integer),
-            .range = .{
-                .start = @intCast(range_obj.get("start").?.integer),
-                .end = @intCast(range_obj.get("end").?.integer),
-            },
-        };
-    }
-
-    var fetch_info_map: std.StringHashMapUnmanaged([]FetchInfo) = .empty;
-    errdefer freeFetchInfoMap(allocator, &fetch_info_map);
-
-    if (root.get("fetch_info")) |fetch_info_val| {
-        var fetch_iter = fetch_info_val.object.iterator();
-
-        while (fetch_iter.next()) |entry| {
-            const xorb_hash_key = try allocator.dupe(u8, entry.key_ptr.*);
-            errdefer allocator.free(xorb_hash_key);
-
-            const fetch_array = entry.value_ptr.*.array;
-            const fetch_infos = try allocator.alloc(FetchInfo, fetch_array.items.len);
-            errdefer allocator.free(fetch_infos);
-
-            for (fetch_array.items, fetch_infos) |fetch_val, *info| {
-                const fetch_obj = fetch_val.object;
-                const fetch_range_obj = fetch_obj.get("range").?.object;
-                const url_range_obj = fetch_obj.get("url_range").?.object;
-
-                info.* = .{
-                    .range = .{
-                        .start = @intCast(fetch_range_obj.get("start").?.integer),
-                        .end = @intCast(fetch_range_obj.get("end").?.integer),
-                    },
-                    .url = try allocator.dupe(u8, fetch_obj.get("url").?.string),
-                    .url_range = .{
-                        .start = @intCast(url_range_obj.get("start").?.integer),
-                        .end = @intCast(url_range_obj.get("end").?.integer),
-                    },
-                    .allocator = allocator,
-                };
-            }
-
-            try fetch_info_map.put(allocator, xorb_hash_key, fetch_infos);
-        }
-    }
-
-    return .{
-        .offset_into_first_range = offset_into_first_range,
-        .terms = terms,
-        .fetch_info = fetch_info_map,
-        .allocator = allocator,
+/// Parse a JSON response, ignoring fields we don't use.
+/// Anything missing, mistyped or out of range is reported as error.InvalidResponse.
+pub fn parseJson(comptime T: type, allocator: Allocator, body: []const u8) !std.json.Parsed(T) {
+    return std.json.parseFromSlice(T, allocator, body, .{
+        .ignore_unknown_fields = true,
+        .allocate = .alloc_always,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.InvalidResponse,
     };
 }
 
-/// Inclusive byte range, as in an HTTP Range header.
-pub const ByteRange = struct { start: u64, end: u64 };
+fn parseReconstruction(allocator: Allocator, body: []const u8) !ReconstructionResponse {
+    const json = try parseJson(ReconstructionJson, allocator, body);
+    errdefer json.deinit();
+
+    // Keys are xorb hashes in hex, decoded here so that their case doesn't matter.
+    var fetch_infos: std.AutoHashMapUnmanaged(hashing.Hash, []const FetchInfo) = .empty;
+    defer fetch_infos.deinit(allocator);
+    for (json.value.fetch_info.map.keys(), json.value.fetch_info.map.values()) |key, infos| {
+        for (infos) |info| {
+            if (info.range.start >= info.range.end or info.url_range.len() == null) return error.InvalidResponse;
+        }
+        try fetch_infos.put(allocator, hashing.hexToHash(key) catch return error.InvalidResponse, infos);
+    }
+
+    const terms = try json.arena.allocator().alloc(ReconstructionTerm, json.value.terms.len);
+    for (json.value.terms, terms) |json_term, *term| {
+        const range = json_term.range;
+        if (range.start >= range.end) return error.InvalidResponse;
+        const hash = hashing.hexToHash(json_term.hash) catch return error.InvalidResponse;
+        const candidates = fetch_infos.get(hash) orelse return error.InvalidResponse;
+        const fetch_info = for (candidates) |info| {
+            if (info.range.start <= range.start and range.end <= info.range.end) break info;
+        } else return error.InvalidResponse;
+
+        term.* = .{
+            .hash = hash,
+            .unpacked_length = json_term.unpacked_length,
+            .range = range,
+            .fetch_info = fetch_info,
+        };
+    }
+
+    const offset = json.value.offset_into_first_range;
+    if (offset != 0 and (terms.len == 0 or offset >= terms[0].unpacked_length)) return error.InvalidResponse;
+
+    return .{
+        .offset_into_first_range = offset,
+        .terms = terms,
+        .json = json,
+    };
+}
 
 /// Download `url`, or just `byte_range` of it.
 ///
@@ -227,9 +209,8 @@ pub fn fetchUrl(
     var extra_headers_count: usize = 0;
 
     if (byte_range) |r| {
-        if (r.start > r.end or r.end == std.math.maxInt(u64)) return error.InvalidRange;
-        const range_header = try std.fmt.bufPrint(&range_header_buf, "bytes={d}-{d}", .{ r.start, r.end });
-        extra_headers_storage[0] = .{ .name = "Range", .value = range_header };
+        if (r.len() == null) return error.InvalidRange;
+        extra_headers_storage[0] = .{ .name = "Range", .value = try std.fmt.bufPrint(&range_header_buf, "{f}", .{r}) };
         extra_headers_count = 1;
     }
 
@@ -251,7 +232,7 @@ pub fn fetchUrl(
 
     const r = byte_range orelse return body;
     errdefer allocator.free(body);
-    const len = std.math.cast(usize, r.end - r.start + 1) orelse return error.InvalidResponse;
+    const len = std.math.cast(usize, r.len().?) orelse return error.InvalidResponse;
     if (body.len == len) return body;
     if (status == .partial_content) return error.InvalidResponse;
 
@@ -262,6 +243,17 @@ pub fn fetchUrl(
     return part;
 }
 
+/// Download and decode the chunks of one reconstruction term.
+/// A 403 usually means the presigned URL expired, and the reconstruction should be requested again.
+pub fn fetchTerm(allocator: Allocator, http_client: *http_proxy.Client, term: ReconstructionTerm) ![]u8 {
+    const info = term.fetch_info;
+    const data = try fetchUrl(allocator, http_client, info.url, info.url_range);
+    defer allocator.free(data);
+
+    var reader = xorb.XorbReader.init(allocator, data);
+    return reader.extractChunkRange(term.range.start - info.range.start, term.range.end - info.range.start, term.unpacked_length);
+}
+
 /// Xorb upload response
 pub const XorbUploadResponse = struct {
     was_inserted: bool,
@@ -269,7 +261,8 @@ pub const XorbUploadResponse = struct {
 
 /// Shard upload response
 pub const ShardUploadResponse = struct {
-    result: u8, // 0 = exists, 1 = registered
+    /// 0 if the shard was already known, 1 if it was registered.
+    result: u8,
 };
 
 /// CAS Client
@@ -309,13 +302,11 @@ pub const CasClient = struct {
         return try std.fmt.allocPrint(self.allocator, "Bearer {s}", .{self.access_token});
     }
 
-    /// Get file reconstruction information
-    /// file_hash: 32-byte hash of the file
-    /// range: Optional byte range (start, end) - both inclusive
+    /// Ask which xorb chunks make up a file, or just `range` of it.
     pub fn getReconstruction(
         self: *CasClient,
         file_hash: [32]u8,
-        range: ?struct { start: u64, end: u64 },
+        range: ?ByteRange,
     ) !ReconstructionResponse {
         const hash_hex = hashing.hashToHex(file_hash);
 
@@ -335,12 +326,8 @@ pub const CasClient = struct {
         extra_headers_storage[0] = .{ .name = "Authorization", .value = auth_header };
 
         if (range) |r| {
-            const range_header = try std.fmt.bufPrint(
-                &range_header_buf,
-                "bytes={d}-{d}",
-                .{ r.start, r.end },
-            );
-            extra_headers_storage[1] = .{ .name = "Range", .value = range_header };
+            if (r.len() == null) return error.InvalidRange;
+            extra_headers_storage[1] = .{ .name = "Range", .value = try std.fmt.bufPrint(&range_header_buf, "{f}", .{r}) };
             extra_headers_count = 2;
         }
 
@@ -454,23 +441,9 @@ pub const CasClient = struct {
         const body = try reader.allocRemaining(self.allocator, .limited(1024));
         defer self.allocator.free(body);
 
-        const parsed = try std.json.parseFromSlice(
-            std.json.Value,
-            self.allocator,
-            body,
-            .{},
-        );
+        const parsed = try parseJson(XorbUploadResponse, self.allocator, body);
         defer parsed.deinit();
-
-        const was_inserted = parsed.value.object.get("was_inserted").?.bool;
-
-        return XorbUploadResponse{ .was_inserted = was_inserted };
-    }
-
-    /// Download a xorb, or the part of it covered by `byte_range`, from a fetch_info URL.
-    /// A 403 usually means the presigned URL expired, and the reconstruction should be requested again.
-    pub fn fetchXorbFromUrl(self: *CasClient, url: []const u8, byte_range: ?ByteRange) ![]u8 {
-        return fetchUrl(self.allocator, &self.http_client, url, byte_range);
+        return parsed.value;
     }
 
     /// Upload Shard to CAS
@@ -516,23 +489,16 @@ pub const CasClient = struct {
         const body = try reader.allocRemaining(self.allocator, .limited(1024));
         defer self.allocator.free(body);
 
-        const parsed = try std.json.parseFromSlice(
-            std.json.Value,
-            self.allocator,
-            body,
-            .{},
-        );
+        const parsed = try parseJson(ShardUploadResponse, self.allocator, body);
         defer parsed.deinit();
-
-        const result: u8 = @intCast(parsed.value.object.get("result").?.integer);
-
-        return ShardUploadResponse{ .result = result };
+        return parsed.value;
     }
 };
 
-test "parseReconstruction extracts terms and fetch info" {
+test "parseReconstruction extracts terms and finds their fetch info" {
     const allocator = std.testing.allocator;
 
+    // Keys are matched by hash value, whatever the case of their hex.
     const body =
         \\{
         \\  "offset_into_first_range": 42,
@@ -540,16 +506,13 @@ test "parseReconstruction extracts terms and fetch info" {
         \\    {
         \\      "hash": "cfc5d07f6f03c29bbf424132963fe08d19a37d5757aaf520bf08119f05cd56d6",
         \\      "unpacked_length": 1000,
-        \\      "range": { "start": 0, "end": 5 }
+        \\      "range": { "start": 2, "end": 5 }
         \\    }
         \\  ],
         \\  "fetch_info": {
-        \\    "cfc5d07f6f03c29bbf424132963fe08d19a37d5757aaf520bf08119f05cd56d6": [
-        \\      {
-        \\        "range": { "start": 0, "end": 5 },
-        \\        "url": "https://example.com/xorb",
-        \\        "url_range": { "start": 0, "end": 999 }
-        \\      }
+        \\    "CFC5D07F6F03C29BBF424132963FE08D19A37D5757AAF520BF08119F05CD56D6": [
+        \\      { "range": { "start": 0, "end": 2 }, "url": "https://example.com/a", "url_range": { "start": 0, "end": 499 } },
+        \\      { "range": { "start": 2, "end": 6 }, "url": "https://example.com/b", "url_range": { "start": 500, "end": 999 } }
         \\    ]
         \\  }
         \\}
@@ -560,17 +523,43 @@ test "parseReconstruction extracts terms and fetch info" {
 
     try std.testing.expectEqual(42, recon.offset_into_first_range);
     try std.testing.expectEqual(1, recon.terms.len);
-    try std.testing.expectEqual(1000, recon.terms[0].unpacked_length);
-    try std.testing.expectEqual(0, recon.terms[0].range.start);
-    try std.testing.expectEqual(5, recon.terms[0].range.end);
+    const term = recon.terms[0];
+    try std.testing.expectEqual(1000, term.unpacked_length);
+    try std.testing.expectEqual(ChunkRange{ .start = 2, .end = 5 }, term.range);
+    try std.testing.expectEqualSlices(u8, &try hashing.hexToHash("cfc5d07f6f03c29bbf424132963fe08d19a37d5757aaf520bf08119f05cd56d6"), &term.hash);
+    try std.testing.expectEqualStrings("https://example.com/b", term.fetch_info.url);
+    try std.testing.expectEqual(ByteRange{ .start = 500, .end = 999 }, term.fetch_info.url_range);
+}
 
-    const expected_hash = try hashing.hexToHash("cfc5d07f6f03c29bbf424132963fe08d19a37d5757aaf520bf08119f05cd56d6");
-    try std.testing.expectEqualSlices(u8, &expected_hash, &recon.terms[0].hash);
+test "parseReconstruction rejects malformed responses" {
+    const hash = "\"cfc5d07f6f03c29bbf424132963fe08d19a37d5757aaf520bf08119f05cd56d6\"";
+    const term = "{\"hash\": " ++ hash ++ ", \"unpacked_length\": 10, \"range\": {\"start\": 0, \"end\": 2}}";
+    const fetch_info = "\"fetch_info\": {" ++ hash ++ ": [{\"range\": {\"start\": 0, \"end\": 2}, \"url\": \"u\", \"url_range\": {\"start\": 0, \"end\": 9}}]}";
+    const bodies = [_][]const u8{
+        "[]",
+        "{}",
+        "{\"terms\": 5}",
+        "{\"terms\": [{\"hash\": " ++ hash ++ ", \"unpacked_length\": -1, \"range\": {\"start\": 0, \"end\": 1}}]}",
+        "{\"terms\": [{\"hash\": " ++ hash ++ ", \"unpacked_length\": 4294967296, \"range\": {\"start\": 0, \"end\": 1}}]}",
+        "{\"terms\": [{\"hash\": \"abcd\", \"unpacked_length\": 1, \"range\": {\"start\": 0, \"end\": 1}}], " ++ fetch_info ++ "}",
+        "{\"terms\": [{\"hash\": " ++ hash ++ ", \"unpacked_length\": 1, \"range\": {\"start\": 1, \"end\": 1}}], " ++ fetch_info ++ "}",
+        // No fetch info for the term's xorb, or none that covers its chunks.
+        "{\"terms\": [" ++ term ++ "]}",
+        "{\"terms\": [{\"hash\": " ++ hash ++ ", \"unpacked_length\": 10, \"range\": {\"start\": 1, \"end\": 3}}], " ++ fetch_info ++ "}",
+        // Reversed or unrequestable byte ranges.
+        "{\"terms\": [], \"fetch_info\": {" ++ hash ++ ": [{\"range\": {\"start\": 0, \"end\": 1}, \"url\": \"u\", \"url_range\": {\"start\": 9, \"end\": 1}}]}}",
+        "{\"terms\": [], \"fetch_info\": {" ++ hash ++ ": [{\"range\": {\"start\": 0, \"end\": 1}, \"url\": \"u\", \"url_range\": {\"start\": 0, \"end\": 18446744073709551615}}]}}",
+        // An offset past the first term.
+        "{\"offset_into_first_range\": 10, \"terms\": [" ++ term ++ "], " ++ fetch_info ++ "}",
+        "{\"offset_into_first_range\": 1, \"terms\": []}",
+    };
+    for (bodies) |body| {
+        try std.testing.expectError(error.InvalidResponse, parseReconstruction(std.testing.allocator, body));
+    }
 
-    const infos = recon.fetch_info.get("cfc5d07f6f03c29bbf424132963fe08d19a37d5757aaf520bf08119f05cd56d6").?;
-    try std.testing.expectEqual(1, infos.len);
-    try std.testing.expectEqualStrings("https://example.com/xorb", infos[0].url);
-    try std.testing.expectEqual(999, infos[0].url_range.end);
+    // The same pieces, put together correctly.
+    var recon = try parseReconstruction(std.testing.allocator, "{\"offset_into_first_range\": 9, \"terms\": [" ++ term ++ "], " ++ fetch_info ++ "}");
+    recon.deinit();
 }
 
 test "error classification" {

@@ -11,21 +11,12 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
-const xorb = @import("xorb.zig");
-const shard = @import("shard.zig");
-const hashing = @import("hashing.zig");
 
 const ProgressCallback = @import("progress.zig").ProgressCallback;
 
 const has_network = builtin.target.os.tag != .wasi;
 const cas_client = if (has_network) @import("cas_client.zig") else struct {};
 const parallel_fetcher = if (has_network) @import("parallel_fetcher.zig") else struct {};
-
-const XorbData = if (has_network) struct {
-    data: []u8,
-    local_start: u32,
-    local_end: u32,
-} else struct {};
 
 // Only compile FileReconstructor on non-WASM targets
 pub const FileReconstructor = if (has_network) struct {
@@ -39,61 +30,19 @@ pub const FileReconstructor = if (has_network) struct {
         };
     }
 
-    fn fetchXorbForTerm(
-        self: *FileReconstructor,
-        term: cas_client.ReconstructionTerm,
-        fetch_info_map: std.StringHashMapUnmanaged([]cas_client.FetchInfo),
-    ) !XorbData {
-        const fetch_infos = fetch_info_map.get(&hashing.hashToHex(term.hash)) orelse return error.MissingFetchInfo;
-
-        for (fetch_infos) |fetch_info| {
-            if (fetch_info.range.start <= term.range.start and fetch_info.range.end >= term.range.end) {
-                const xorb_data = try self.cas.fetchXorbFromUrl(
-                    fetch_info.url,
-                    .{ .start = fetch_info.url_range.start, .end = fetch_info.url_range.end },
-                );
-
-                return .{
-                    .data = xorb_data,
-                    .local_start = term.range.start - fetch_info.range.start,
-                    .local_end = term.range.end - fetch_info.range.start,
-                };
-            }
-        }
-
-        return error.NoMatchingFetchInfo;
-    }
-
-    /// Download and decode the chunks of one term.
-    fn fetchTermData(
-        self: *FileReconstructor,
-        term: cas_client.ReconstructionTerm,
-        fetch_info_map: std.StringHashMapUnmanaged([]cas_client.FetchInfo),
-    ) ![]u8 {
-        const xorb_info = try self.fetchXorbForTerm(term, fetch_info_map);
-        defer self.cas.allocator.free(xorb_info.data);
-
-        var xorb_reader = xorb.XorbReader.init(self.allocator, xorb_info.data);
-        return xorb_reader.extractChunkRange(xorb_info.local_start, xorb_info.local_end, term.unpacked_length);
-    }
-
     /// Reconstruct a file from its hash
     /// Returns the complete file data
     pub fn reconstructFile(self: *FileReconstructor, file_hash: [32]u8) ![]u8 {
         var recon = try self.cas.getReconstruction(file_hash, null);
         defer recon.deinit();
 
-        var total_size: u64 = 0;
-        for (recon.terms) |term| {
-            total_size += term.unpacked_length;
-        }
-
+        const total_size = std.math.cast(usize, recon.totalLength()) orelse return error.FileTooLarge;
         const result = try self.allocator.alloc(u8, total_size);
         errdefer self.allocator.free(result);
 
-        var offset: u64 = 0;
+        var offset: usize = 0;
         for (recon.terms) |term| {
-            const chunk_data = try self.fetchTermData(term, recon.fetch_info);
+            const chunk_data = try cas_client.fetchTerm(self.allocator, &self.cas.http_client, term);
             defer self.allocator.free(chunk_data);
 
             @memcpy(result[offset..][0..chunk_data.len], chunk_data);
@@ -120,9 +69,7 @@ pub const FileReconstructor = if (has_network) struct {
         defer recon.deinit();
 
         // Only allocate what the file actually has, not what was asked for.
-        var available: u64 = 0;
-        for (recon.terms) |term| available += term.unpacked_length;
-        available -|= recon.offset_into_first_range;
+        const available = recon.totalLength() -| recon.offset_into_first_range;
         const result_len = std.math.cast(usize, @min(end - start, available)) orelse return error.RangeTooLarge;
         const result = try self.allocator.alloc(u8, result_len);
         errdefer self.allocator.free(result);
@@ -132,7 +79,7 @@ pub const FileReconstructor = if (has_network) struct {
         var result_offset: usize = 0;
 
         for (recon.terms) |term| {
-            const chunk_data = try self.fetchTermData(term, recon.fetch_info);
+            const chunk_data = try cas_client.fetchTerm(self.allocator, &self.cas.http_client, term);
             defer self.allocator.free(chunk_data);
 
             copyTermIntoRange(result, chunk_data, &pending_skip, &result_offset, &remaining);
@@ -154,14 +101,12 @@ pub const FileReconstructor = if (has_network) struct {
         var recon = try self.cas.getReconstruction(file_hash, null);
         defer recon.deinit();
 
-        var total: u64 = 0;
-        for (recon.terms) |term| total += term.unpacked_length;
-
+        const total = recon.totalLength();
         if (progress) |p| p.report(0, total);
 
         var completed: u64 = 0;
         for (recon.terms) |term| {
-            const chunk_data = try self.fetchTermData(term, recon.fetch_info);
+            const chunk_data = try cas_client.fetchTerm(self.allocator, &self.cas.http_client, term);
             defer self.allocator.free(chunk_data);
 
             try writer.writeAll(chunk_data);
@@ -190,7 +135,7 @@ pub const FileReconstructor = if (has_network) struct {
             compute_hashes,
         );
 
-        try fetcher.fetchAndWrite(recon.terms, recon.fetch_info, writer, progress);
+        try fetcher.fetchAndWrite(recon, writer, progress);
     }
 } else struct {};
 
