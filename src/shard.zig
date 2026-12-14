@@ -553,11 +553,11 @@ fn testCasEntries(comptime n: usize) [n]CASChunkSequenceEntry {
         entry.* = .{
             .chunk_hash = hashing.computeDataHash(std.mem.asBytes(&i)),
             .byte_range_start = offset,
-            .unpacked_segment_size = 1000,
+            .unpacked_segment_size = @intCast(1000 + i),
             .flags = 0,
             .reserved = 0,
         };
-        offset += 1000;
+        offset += entry.unpacked_segment_size;
     }
     return entries;
 }
@@ -642,6 +642,8 @@ test "stored form points omitted lookup tables at the footer" {
     defer allocator.free(data);
 
     const reader = try ShardReader.init(allocator, data);
+    // File header, one term, bookend.
+    try std.testing.expectEqual(3 * constants.MdbEntrySize, reader.getFileInfoSection().len);
     const footer = reader.footer;
     try std.testing.expectEqual(constants.MdbFooterSize, reader.header.footer_size);
     try std.testing.expectEqual(data.len - constants.MdbFooterSize, footer.footer_offset);

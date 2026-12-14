@@ -401,6 +401,9 @@ test "xorb reader extracts a chunk range of the expected size" {
     const middle = try reader.extractChunkRange(1, 3, 14);
     defer allocator.free(middle);
     try std.testing.expectEqualStrings("Chunk 1Chunk 2", middle);
+    const last = try reader.extractChunkRange(3, 4, 7);
+    defer allocator.free(last);
+    try std.testing.expectEqualStrings("Chunk 3", last);
 
     try std.testing.expectError(error.InvalidRange, reader.extractChunkRange(2, 2, 0));
     try std.testing.expectError(error.RangeOutOfBounds, reader.extractChunkRange(0, 10, 70));
