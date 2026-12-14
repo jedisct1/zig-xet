@@ -77,13 +77,22 @@ pub const XorbBuilder = struct {
         self.chunks.deinit(self.allocator);
     }
 
+    /// Add a chunk, or return false if the xorb is full and the chunk should go to a new one.
     pub fn addChunk(self: *XorbBuilder, data: []const u8) !bool {
-        if (self.total_size + data.len > constants.MaxXorbSize) {
+        return self.addHashedChunk(hashing.computeDataHash(data), data);
+    }
+
+    /// Same as addChunk, for callers that already have the chunk hash.
+    pub fn addHashedChunk(self: *XorbBuilder, hash: hashing.Hash, data: []const u8) !bool {
+        if (data.len > constants.MaxChunkSize) return error.ChunkTooLarge;
+        if (self.chunks.items.len >= constants.MaxXorbChunks or
+            self.total_size + data.len > constants.MaxXorbSize)
+        {
             return false;
         }
 
         try self.chunks.append(self.allocator, .{
-            .hash = hashing.computeDataHash(data),
+            .hash = hash,
             .data = data,
             .index = @intCast(self.chunks.items.len),
         });
@@ -366,6 +375,17 @@ test "xorb reader accepts an empty chunk" {
     defer allocator.free(chunk);
     try std.testing.expectEqual(0, chunk.len);
     try std.testing.expectEqual(null, try reader.nextChunk());
+}
+
+test "xorb builder enforces the chunk limits" {
+    const allocator = std.testing.allocator;
+    var builder = XorbBuilder.init(allocator);
+    defer builder.deinit();
+
+    const too_big: [constants.MaxChunkSize + 1]u8 = @splat(0);
+    try std.testing.expectError(error.ChunkTooLarge, builder.addChunk(&too_big));
+    for (0..constants.MaxXorbChunks) |_| try std.testing.expect(try builder.addChunk("x"));
+    try std.testing.expect(!try builder.addChunk("x"));
 }
 
 test "xorb reader extracts a chunk range of the expected size" {

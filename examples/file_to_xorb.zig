@@ -45,14 +45,12 @@ const XorbCreator = struct {
     io: std.Io,
     compression_type: xet.constants.CompressionType,
     chunking_algorithm: xet.chunking.ChunkingAlgorithm,
-    max_xorb_size: usize,
     verbose: bool,
 
     chunk_dedup: std.AutoHashMapUnmanaged(xet.hashing.Hash, ChunkLocation),
     xorbs: std.ArrayList(XorbInfo),
     current_builder: ?*xet.xorb.XorbBuilder,
     current_chunk_count: u32,
-    current_estimated_size: usize,
     all_merkle_nodes: std.ArrayList(xet.hashing.MerkleNode),
     chunk_data_copies: std.ArrayList([]u8),
 
@@ -68,13 +66,11 @@ const XorbCreator = struct {
             .io = io,
             .compression_type = compression_type,
             .chunking_algorithm = chunking_algorithm,
-            .max_xorb_size = xet.constants.MaxXorbSize,
             .verbose = verbose,
             .chunk_dedup = .empty,
             .xorbs = .empty,
             .current_builder = null,
             .current_chunk_count = 0,
-            .current_estimated_size = 0,
             .all_merkle_nodes = .empty,
             .chunk_data_copies = .empty,
         };
@@ -102,13 +98,13 @@ const XorbCreator = struct {
         builder.* = xet.xorb.XorbBuilder.init(self.allocator);
         self.current_builder = builder;
         self.current_chunk_count = 0;
-        self.current_estimated_size = 0;
     }
 
     fn finalizeCurrentXorb(self: *XorbCreator) !void {
         if (self.current_builder) |builder| {
             if (builder.chunks.items.len > 0) {
                 const serialized = try builder.serialize(self.compression_type);
+                errdefer self.allocator.free(serialized);
                 const xorb_hash = try builder.computeHash();
 
                 try self.xorbs.append(self.allocator, .{
@@ -136,28 +132,27 @@ const XorbCreator = struct {
             return .{ .location = location, .is_duplicate = true };
         }
 
+        const chunk_copy = try self.allocator.dupe(u8, chunk_data);
+        self.chunk_data_copies.append(self.allocator, chunk_copy) catch |err| {
+            self.allocator.free(chunk_copy);
+            return err;
+        };
+
         if (self.current_builder == null) {
             try self.newBuilder();
         }
-
-        const estimated_chunk_size = xet.constants.XorbChunkHeaderSize + chunk_data.len;
-        if (self.current_estimated_size + estimated_chunk_size > self.max_xorb_size) {
+        if (!try self.current_builder.?.addHashedChunk(chunk_hash, chunk_copy)) {
             try self.finalizeCurrentXorb();
             try self.newBuilder();
+            const added = try self.current_builder.?.addHashedChunk(chunk_hash, chunk_copy);
+            std.debug.assert(added);
         }
 
         const location = ChunkLocation{
             .xorb_index = @intCast(self.xorbs.items.len),
             .chunk_index = self.current_chunk_count,
         };
-
-        const chunk_copy = try self.allocator.dupe(u8, chunk_data);
-        errdefer self.allocator.free(chunk_copy);
-
-        try self.chunk_data_copies.append(self.allocator, chunk_copy);
-        _ = try self.current_builder.?.addChunk(chunk_copy);
         self.current_chunk_count += 1;
-        self.current_estimated_size += estimated_chunk_size;
 
         try self.chunk_dedup.put(self.allocator, chunk_hash, location);
 
@@ -244,11 +239,10 @@ const XorbCreator = struct {
 
         try self.finalizeCurrentXorb();
 
-        const merkle_root = try xet.hashing.buildMerkleTree(
+        const file_hash = try xet.hashing.computeFileHashFromChunks(
             self.allocator,
             self.all_merkle_nodes.items,
         );
-        const file_hash = xet.hashing.computeFileHash(merkle_root);
 
         const result_xorbs = self.xorbs;
         self.xorbs = .empty;
