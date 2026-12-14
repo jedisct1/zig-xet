@@ -112,9 +112,6 @@ pub const max_xorb_chunks: usize = 8 * 1024;
 /// Like xet-core, readers refuse chunks that claim a larger compressed size.
 pub const max_compressed_chunk_size: usize = 2 * max_chunk_size;
 
-/// Xorb chunk header size in bytes
-pub const xorb_chunk_header_size: usize = 8;
-
 /// Xorb format version
 pub const xorb_version: u8 = 0;
 
@@ -204,7 +201,6 @@ test "blake3 keys are distinct" {
 
 test "xorb constants are valid" {
     try std.testing.expectEqual(64 * 1024 * 1024, max_xorb_size);
-    try std.testing.expectEqual(8, xorb_chunk_header_size);
     try std.testing.expectEqual(0, xorb_version);
 }
 

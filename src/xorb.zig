@@ -143,75 +143,69 @@ pub const XorbReader = struct {
         };
     }
 
-    pub fn nextChunk(self: *XorbReader) !?[]u8 {
+    const RawChunk = struct {
+        compression_type: constants.CompressionType,
+        uncompressed_size: u24,
+        payload: []const u8,
+    };
+
+    /// Read the next chunk's header and locate its payload, without decompressing anything.
+    fn nextRawChunk(self: *XorbReader) !?RawChunk {
         if (self.position >= self.data.len) return null;
+        if (self.data.len - self.position < @sizeOf(ChunkHeader)) return error.TruncatedXorb;
 
-        if (self.position + constants.xorb_chunk_header_size > self.data.len) return error.TruncatedXorb;
-
-        const header_bytes = self.data[self.position .. self.position + constants.xorb_chunk_header_size];
-        const header = std.mem.bytesToValue(ChunkHeader, header_bytes[0..@sizeOf(ChunkHeader)]);
-
+        const header = std.mem.bytesToValue(ChunkHeader, self.data[self.position..][0..@sizeOf(ChunkHeader)]);
         if (header.version != constants.xorb_version) return error.UnsupportedVersion;
-
-        self.position += constants.xorb_chunk_header_size;
+        self.position += @sizeOf(ChunkHeader);
 
         const compressed_size = header.getCompressedSize();
         const uncompressed_size = header.getUncompressedSize();
-        const compression_type = try header.getCompressionType();
-
         if (uncompressed_size > constants.max_chunk_size) return error.ChunkTooLarge;
         if (compressed_size > constants.max_compressed_chunk_size) return error.ChunkTooLarge;
         if (compressed_size > self.data.len - self.position) return error.TruncatedXorb;
 
-        const compressed_data = self.data[self.position .. self.position + compressed_size];
+        const payload = self.data[self.position..][0..compressed_size];
         self.position += compressed_size;
 
-        return try compression.decompress(
-            self.allocator,
-            compressed_data,
-            compression_type,
-            uncompressed_size,
-        );
+        return .{
+            .compression_type = try header.getCompressionType(),
+            .uncompressed_size = uncompressed_size,
+            .payload = payload,
+        };
+    }
+
+    pub fn nextChunk(self: *XorbReader) !?[]u8 {
+        const chunk = try self.nextRawChunk() orelse return null;
+        return try compression.decompress(self.allocator, chunk.payload, chunk.compression_type, chunk.uncompressed_size);
     }
 
     pub fn getChunk(self: *XorbReader, index: u32) ![]u8 {
         var reader = XorbReader.init(self.allocator, self.data);
-        var current_index: u32 = 0;
-
-        while (try reader.nextChunk()) |chunk| {
-            if (current_index == index) {
-                return chunk;
-            }
-            self.allocator.free(chunk);
-            current_index += 1;
-        }
-
-        return error.ChunkNotFound;
+        for (0..index) |_| _ = try reader.nextRawChunk() orelse return error.ChunkNotFound;
+        return try reader.nextChunk() orelse error.ChunkNotFound;
     }
 
     /// Decode chunks [start, end), which must add up to exactly `expected_len` bytes.
     ///
-    /// Decoding stops as soon as the output goes over, so a bad response can't make us inflate more than that.
+    /// Chunk headers are checked before decoding, so a bad response can't make us inflate more than that.
     pub fn extractChunkRange(self: *XorbReader, start: u32, end: u32, expected_len: usize) ![]u8 {
         if (start >= end) return error.InvalidRange;
         if (end > constants.max_xorb_chunks or expected_len > constants.max_xorb_size) return error.RangeOutOfBounds;
 
         var reader = XorbReader.init(self.allocator, self.data);
-        var current_index: u32 = 0;
+        for (0..start) |_| _ = try reader.nextRawChunk() orelse return error.RangeOutOfBounds;
+
         var result: std.ArrayList(u8) = .empty;
         errdefer result.deinit(self.allocator);
+        try result.ensureTotalCapacityPrecise(self.allocator, expected_len);
 
-        while (try reader.nextChunk()) |chunk| {
-            defer self.allocator.free(chunk);
-            if (current_index >= start) {
-                if (chunk.len > expected_len - result.items.len) return error.SizeMismatch;
-                try result.appendSlice(self.allocator, chunk);
-            }
-            current_index += 1;
-            if (current_index >= end) break;
+        for (start..end) |_| {
+            const chunk = try reader.nextRawChunk() orelse return error.RangeOutOfBounds;
+            if (chunk.uncompressed_size > expected_len - result.items.len) return error.SizeMismatch;
+            const decompressed = try compression.decompress(self.allocator, chunk.payload, chunk.compression_type, chunk.uncompressed_size);
+            defer self.allocator.free(decompressed);
+            result.appendSliceAssumeCapacity(decompressed);
         }
-
-        if (current_index < end) return error.RangeOutOfBounds;
         if (result.items.len != expected_len) return error.SizeMismatch;
 
         return result.toOwnedSlice(self.allocator);
