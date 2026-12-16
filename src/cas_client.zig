@@ -480,6 +480,10 @@ pub const CasClient = struct {
             },
         });
         defer req.deinit();
+        // The server may have hung up, and trying again on the same connection would fail too.
+        errdefer if (req.connection) |connection| {
+            connection.closing = true;
+        };
 
         req.transfer_encoding = .{ .content_length = xorb_data.len };
         var req_body = try req.sendBodyUnflushed(&.{});
