@@ -41,6 +41,7 @@ pub const CasError = error{
     RangeNotSatisfiable, // 416
     TooManyRequests, // 429
     InternalServerError, // 500
+    NotImplemented, // 501
     ServiceUnavailable, // 503
     GatewayTimeout, // 504
     NetworkError,
@@ -72,6 +73,7 @@ fn statusToError(status: std.http.Status) CasError {
         .range_not_satisfiable => error.RangeNotSatisfiable,
         .too_many_requests => error.TooManyRequests,
         .internal_server_error => error.InternalServerError,
+        .not_implemented => error.NotImplemented,
         .service_unavailable => error.ServiceUnavailable,
         .gateway_timeout => error.GatewayTimeout,
         else => error.InvalidResponse,
@@ -120,7 +122,13 @@ pub const ReconstructionTerm = struct {
 const ReconstructionJson = struct {
     offset_into_first_range: u64 = 0,
     terms: []const struct { hash: []const u8, unpacked_length: u32, range: ChunkRange },
+    /// Sent by version 1 of the API, with one URL per range.
     fetch_info: std.json.ArrayHashMap([]const FetchInfo) = .{},
+    /// Sent by version 2, where several ranges can share a URL.
+    xorbs: std.json.ArrayHashMap([]const struct {
+        url: []const u8,
+        ranges: []const struct { chunks: ChunkRange, bytes: ByteRange },
+    }) = .{},
 };
 
 pub const ReconstructionResponse = struct {
@@ -153,8 +161,19 @@ pub fn parseJson(comptime T: type, allocator: Allocator, body: []const u8) !std.
 }
 
 fn parseReconstruction(allocator: Allocator, body: []const u8) !ReconstructionResponse {
-    const json = try parseJson(ReconstructionJson, allocator, body);
+    var json = try parseJson(ReconstructionJson, allocator, body);
     errdefer json.deinit();
+
+    const arena = json.arena.allocator();
+    for (json.value.xorbs.map.keys(), json.value.xorbs.map.values()) |key, fetches| {
+        var infos: std.ArrayList(FetchInfo) = .empty;
+        for (fetches) |fetch| {
+            for (fetch.ranges) |range| {
+                try infos.append(arena, .{ .range = range.chunks, .url = fetch.url, .url_range = range.bytes });
+            }
+        }
+        try json.value.fetch_info.map.put(arena, key, infos.items);
+    }
 
     // Keys are xorb hashes in hex, decoded here so that their case doesn't matter.
     var fetch_infos: std.AutoHashMapUnmanaged(hashing.Hash, []const FetchInfo) = .empty;
@@ -166,7 +185,7 @@ fn parseReconstruction(allocator: Allocator, body: []const u8) !ReconstructionRe
         try fetch_infos.put(allocator, hashing.hexToHash(key) catch return error.InvalidResponse, infos);
     }
 
-    const terms = try json.arena.allocator().alloc(ReconstructionTerm, json.value.terms.len);
+    const terms = try arena.alloc(ReconstructionTerm, json.value.terms.len);
     for (json.value.terms, terms) |json_term, *term| {
         const range = json_term.range;
         if (range.start >= range.end) return error.InvalidResponse;
@@ -262,8 +281,31 @@ pub const XorbUploadResponse = struct {
 /// Shard upload response
 pub const ShardUploadResponse = struct {
     /// 0 if the shard was already known, 1 if it was registered.
+    /// Version 2 of the API doesn't say, so it's always 1 there.
     result: u8,
 };
+
+const ShardUploadEvent = struct {
+    type: []const u8,
+    retryable: bool = false,
+};
+
+/// The server says 200 before it even looks at the shard, so we have to wait for the last event to know if it was accepted.
+fn readShardUploadEvents(allocator: Allocator, reader: *std.Io.Reader) !void {
+    while (try reader.takeDelimiter('\n')) |line| {
+        if (line.len == 0) continue;
+        const event = try parseJson(ShardUploadEvent, allocator, line);
+        defer event.deinit();
+
+        if (std.mem.eql(u8, event.value.type, "result")) return;
+        if (std.mem.eql(u8, event.value.type, "error")) {
+            return if (event.value.retryable) error.InternalServerError else error.BadRequest;
+        }
+    }
+    return error.InvalidResponse;
+}
+
+const ApiVersion = enum { v1, v2 };
 
 /// CAS Client
 pub const CasClient = struct {
@@ -308,12 +350,25 @@ pub const CasClient = struct {
         file_hash: [32]u8,
         range: ?ByteRange,
     ) !ReconstructionResponse {
+        return self.requestReconstruction(.v2, file_hash, range) catch |err| switch (err) {
+            // Either the file doesn't exist, or the server only knows version 1.
+            error.NotFound, error.NotImplemented => self.requestReconstruction(.v1, file_hash, range),
+            else => err,
+        };
+    }
+
+    fn requestReconstruction(
+        self: *CasClient,
+        version: ApiVersion,
+        file_hash: [32]u8,
+        range: ?ByteRange,
+    ) !ReconstructionResponse {
         const hash_hex = hashing.hashToHex(file_hash);
 
         const url = try std.fmt.allocPrint(
             self.allocator,
-            "{s}/v1/reconstructions/{s}",
-            .{ self.cas_url, &hash_hex },
+            "{s}/{t}/reconstructions/{s}",
+            .{ self.cas_url, version, &hash_hex },
         );
         defer self.allocator.free(url);
 
@@ -451,10 +506,22 @@ pub const CasClient = struct {
         self: *CasClient,
         shard_data: []const u8,
     ) !ShardUploadResponse {
+        return self.sendShard(.v2, shard_data) catch |err| switch (err) {
+            // Servers that only know version 1 may also hang up in the middle of a large shard.
+            error.NotFound, error.NotImplemented, error.WriteFailed => self.sendShard(.v1, shard_data),
+            else => err,
+        };
+    }
+
+    fn sendShard(
+        self: *CasClient,
+        version: ApiVersion,
+        shard_data: []const u8,
+    ) !ShardUploadResponse {
         const url = try std.fmt.allocPrint(
             self.allocator,
-            "{s}/v1/shards",
-            .{self.cas_url},
+            "{s}/{t}/shards",
+            .{ self.cas_url, version },
         );
         defer self.allocator.free(url);
 
@@ -469,10 +536,15 @@ pub const CasClient = struct {
         var req = try self.http_client.request(.POST, uri, .{
             .extra_headers = &extra_headers,
             .headers = .{
+                .accept_encoding = .{ .override = "identity" }, // So that we can read events as they come.
                 .content_type = .{ .override = "application/octet-stream" },
             },
         });
         defer req.deinit();
+        // The server may have hung up, and trying version 1 on the same connection would fail too.
+        errdefer if (req.connection) |connection| {
+            connection.closing = true;
+        };
 
         req.transfer_encoding = .{ .content_length = shard_data.len };
         var req_body = try req.sendBodyUnflushed(&.{});
@@ -483,6 +555,13 @@ pub const CasClient = struct {
 
         if (response.head.status != .ok) {
             return statusToError(response.head.status);
+        }
+
+        if (version == .v2) {
+            const buffer = try self.allocator.alloc(u8, 1024 * 1024); // For a single event, same limit as xet-core.
+            defer self.allocator.free(buffer);
+            try readShardUploadEvents(self.allocator, response.reader(buffer));
+            return .{ .result = 1 };
         }
 
         var reader = response.reader(&.{});
@@ -531,6 +610,33 @@ test "parseReconstruction extracts terms and finds their fetch info" {
     try std.testing.expectEqual(ByteRange{ .start = 500, .end = 999 }, term.fetch_info.url_range);
 }
 
+test "parseReconstruction understands version 2 responses" {
+    const body =
+        \\{
+        \\  "terms": [
+        \\    { "hash": "cfc5d07f6f03c29bbf424132963fe08d19a37d5757aaf520bf08119f05cd56d6", "unpacked_length": 1000, "range": { "start": 2, "end": 5 } },
+        \\    { "hash": "cfc5d07f6f03c29bbf424132963fe08d19a37d5757aaf520bf08119f05cd56d6", "unpacked_length": 500, "range": { "start": 9, "end": 10 } }
+        \\  ],
+        \\  "xorbs": {
+        \\    "cfc5d07f6f03c29bbf424132963fe08d19a37d5757aaf520bf08119f05cd56d6": [
+        \\      { "url": "a", "ranges": [
+        \\        { "chunks": { "start": 0, "end": 1 }, "bytes": { "start": 0, "end": 99 } },
+        \\        { "chunks": { "start": 2, "end": 6 }, "bytes": { "start": 500, "end": 999 } }
+        \\      ] },
+        \\      { "url": "b", "ranges": [{ "chunks": { "start": 9, "end": 10 }, "bytes": { "start": 2000, "end": 2499 } }] }
+        \\    ]
+        \\  }
+        \\}
+    ;
+    var recon = try parseReconstruction(std.testing.allocator, body);
+    defer recon.deinit();
+
+    const a: FetchInfo = .{ .range = .{ .start = 2, .end = 6 }, .url = "a", .url_range = .{ .start = 500, .end = 999 } };
+    const b: FetchInfo = .{ .range = .{ .start = 9, .end = 10 }, .url = "b", .url_range = .{ .start = 2000, .end = 2499 } };
+    try std.testing.expectEqualDeep(a, recon.terms[0].fetch_info);
+    try std.testing.expectEqualDeep(b, recon.terms[1].fetch_info);
+}
+
 test "parseReconstruction rejects malformed responses" {
     const hash = "\"cfc5d07f6f03c29bbf424132963fe08d19a37d5757aaf520bf08119f05cd56d6\"";
     const term = "{\"hash\": " ++ hash ++ ", \"unpacked_length\": 10, \"range\": {\"start\": 0, \"end\": 2}}";
@@ -549,6 +655,8 @@ test "parseReconstruction rejects malformed responses" {
         // Reversed or unrequestable byte ranges.
         "{\"terms\": [], \"fetch_info\": {" ++ hash ++ ": [{\"range\": {\"start\": 0, \"end\": 1}, \"url\": \"u\", \"url_range\": {\"start\": 9, \"end\": 1}}]}}",
         "{\"terms\": [], \"fetch_info\": {" ++ hash ++ ": [{\"range\": {\"start\": 0, \"end\": 1}, \"url\": \"u\", \"url_range\": {\"start\": 0, \"end\": 18446744073709551615}}]}}",
+        // Version 2 ranges get the same checks.
+        "{\"terms\": [" ++ term ++ "], \"xorbs\": {" ++ hash ++ ": [{\"url\": \"u\", \"ranges\": [{\"chunks\": {\"start\": 0, \"end\": 2}, \"bytes\": {\"start\": 9, \"end\": 1}}]}]}}",
         // An offset past the first term.
         "{\"offset_into_first_range\": 10, \"terms\": [" ++ term ++ "], " ++ fetch_info ++ "}",
         "{\"offset_into_first_range\": 1, \"terms\": []}",
@@ -560,6 +668,26 @@ test "parseReconstruction rejects malformed responses" {
     // The same pieces, put together correctly.
     var recon = try parseReconstruction(std.testing.allocator, "{\"offset_into_first_range\": 9, \"terms\": [" ++ term ++ "], " ++ fetch_info ++ "}");
     recon.deinit();
+}
+
+test "the last event of a shard upload decides the outcome" {
+    const progress =
+        \\{"type":"validating","verified":0,"total":1}
+        \\
+        \\{"type":"something new"}
+        \\
+    ;
+    const cases = [_]struct { []const u8, anyerror!void }{
+        .{ progress ++ "{\"type\":\"result\"}", {} },
+        .{ progress ++ "{\"type\":\"error\",\"message\":\"m\",\"retryable\":true}\n", error.InternalServerError },
+        .{ progress ++ "{\"type\":\"error\",\"message\":\"m\"}\n", error.BadRequest },
+        .{ progress ++ "{\"type\":\"res", error.InvalidResponse },
+        .{ progress, error.InvalidResponse },
+    };
+    for (cases) |case| {
+        var reader: std.Io.Reader = .fixed(case[0]);
+        try std.testing.expectEqual(case[1], readShardUploadEvents(std.testing.allocator, &reader));
+    }
 }
 
 test "error classification" {
